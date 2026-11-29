@@ -13,6 +13,7 @@ import {
   buildLoanSchedulePreview,
 } from "../utils/financeUtils";
 import { Language, RepaymentFrequency } from "../types";
+import { DateInputIN } from "./DateInputIN";
 
 const TENURE_PRESETS: Record<RepaymentFrequency, number[]> = {
   daily: [30, 50, 60, 100],
@@ -483,12 +484,13 @@ export const CalculatorTab: React.FC<{ lang?: Language }> = ({ lang = "te" }) =>
                   <span className="text-xs font-extrabold text-slate-700 dark:text-slate-300 uppercase">
                     {lang === "te" ? "వాయిదా తేదీల పట్టిక" : "Installment Schedule Preview"}
                   </span>
-                  <input
-                    type="date"
-                    aria-label="Loan start date"
+                  <DateInputIN
+                    ariaLabel="Loan start date"
                     value={startDate}
-                    onChange={(e) => setStartDate(e.target.value)}
-                    className="px-2.5 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs font-bold text-slate-900 dark:text-slate-100"
+                    onChange={(iso) => setStartDate(iso)}
+                    lang={lang}
+                    compact
+                    className="w-40"
                   />
                 </div>
 

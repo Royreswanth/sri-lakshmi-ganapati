@@ -36,6 +36,7 @@ import {
   getAllCashbookDates,
 } from "../utils/financeUtils";
 import { buildCashbookCsv, downloadCsvFile } from "../utils/exportUtils";
+import { DateInputIN } from "./DateInputIN";
 
 interface CashbookTabProps {
   collections: Record<string, CollectionRecord>;
@@ -206,12 +207,13 @@ export const CashbookTab: React.FC<CashbookTabProps> = ({
 
           <div className="flex-1 flex items-center justify-center gap-2 min-w-0">
             <CalendarDays className="w-4 h-4 text-blue-700 dark:text-blue-400 shrink-0" />
-            <input
-              type="date"
-              aria-label="Select cashbook date"
+            <DateInputIN
+              ariaLabel="Select cashbook date"
               value={selectedDate}
-              onChange={(e) => e.target.value && setSelectedDate(e.target.value)}
-              className="px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs sm:text-sm font-black text-slate-900 dark:text-slate-100 outline-none"
+              onChange={(iso) => iso && setSelectedDate(iso)}
+              lang={lang}
+              compact
+              className="w-40 sm:w-44"
             />
             {selectedDate !== todayStr && (
               <button

@@ -32,6 +32,11 @@ import {
   computePreAppSkippedDefault,
   getBorrowerSkippedCount,
 } from './financeUtils.ts';
+import {
+  formatIsoToDDMMYYYY,
+  autoFormatDDMMYYYYInput,
+  parseDDMMYYYYToIso,
+} from './dateUtils.ts';
 import type { Borrower, CollectionEntry } from '../types.ts';
 
 test('calculateWeeklyDue calculates accurately with integer round up', () => {
@@ -913,8 +918,21 @@ test('ongoing loans support pre-app extra/short adjustments, preAppSkipped in du
   assert.equal(calculateTotalShortfall(ongoingWithShort), 300);
 });
 
+test('DD-MM-YYYY date helpers format, auto-hyphenate, and validate calendar dates cleanly', () => {
+  assert.equal(formatIsoToDDMMYYYY('2026-11-29'), '29-11-2026');
+  assert.equal(formatIsoToDDMMYYYY(''), '');
 
+  assert.equal(autoFormatDDMMYYYYInput('29'), '29');
+  assert.equal(autoFormatDDMMYYYYInput('2911'), '29-11');
+  assert.equal(autoFormatDDMMYYYYInput('29112026'), '29-11-2026');
+  assert.equal(autoFormatDDMMYYYYInput('29-11-202699'), '29-11-2026');
 
-
-
-
+  assert.equal(parseDDMMYYYYToIso('29-11-2026'), '2026-11-29');
+  assert.equal(parseDDMMYYYYToIso('01/12/2026'), '2026-12-01');
+  // Leap year vs non-leap year February
+  assert.equal(parseDDMMYYYYToIso('29-02-2024'), '2024-02-29');
+  assert.equal(parseDDMMYYYYToIso('29-02-2026'), null);
+  assert.equal(parseDDMMYYYYToIso('31-02-2026'), null);
+  assert.equal(parseDDMMYYYYToIso('29-13-2026'), null);
+  assert.equal(parseDDMMYYYYToIso('not-a-date'), null);
+});

@@ -77,6 +77,7 @@ import {
 import { WhatsAppReceiptModal } from "./WhatsAppReceiptModal";
 import { WhatsAppReminderCenter } from "./WhatsAppReminderCenter";
 import { BorrowerCalendarModal } from "./BorrowerCalendarModal";
+import { DateInputIN } from "./DateInputIN";
 
 interface CollectTabProps {
   data: { villages: Village[]; borrowers: Record<string, Borrower[]> };
@@ -1694,13 +1695,13 @@ export const CollectTab: React.FC<CollectTabProps> = ({
                     <label className="text-xs font-bold text-slate-600 dark:text-slate-300 block mb-1">
                       {t.loanStartDate}
                     </label>
-                    <input
-                      type="date"
+                    <DateInputIN
                       value={editForm.startDate}
-                      onChange={(e) =>
-                        setEditForm((f) => ({ ...f, startDate: e.target.value }))
+                      onChange={(iso) =>
+                        setEditForm((f) => ({ ...f, startDate: iso }))
                       }
-                      className="w-full px-3 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 text-xs outline-none font-bold focus:border-blue-500"
+                      lang={lang}
+                      ariaLabel="Edit Loan Start Date"
                     />
                   </div>
                 </div>
@@ -2057,11 +2058,9 @@ export const CollectTab: React.FC<CollectTabProps> = ({
                     <label className="text-xs font-bold text-slate-600 dark:text-slate-300 block mb-1">
                       {t.loanStartDate}
                     </label>
-                    <input
-                      type="date"
+                    <DateInputIN
                       value={newBorrowerForm.startDate}
-                      onChange={(e) => {
-                        const val = e.target.value;
+                      onChange={(val) => {
                         setNewBorrowerForm((f) => {
                           const next = { ...f, startDate: val };
                           if (next.isOngoing && !next.weeksSkippedManual) {
@@ -2077,7 +2076,8 @@ export const CollectTab: React.FC<CollectTabProps> = ({
                           return next;
                         });
                       }}
-                      className="w-full px-2.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 text-xs outline-none font-bold focus:border-blue-500"
+                      lang={lang}
+                      ariaLabel="Loan Start Date"
                     />
                   </div>
                 </div>

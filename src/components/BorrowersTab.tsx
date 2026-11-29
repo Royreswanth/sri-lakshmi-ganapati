@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 import { BorrowerPassbookModal } from "./BorrowerPassbookModal";
 import { BorrowerCalendarModal } from "./BorrowerCalendarModal";
+import { DateInputIN } from "./DateInputIN";
 import { compressBorrowerPhoto } from "../utils/imageUtils";
 import {
   Borrower,
@@ -1655,11 +1656,11 @@ export const BorrowersTab: React.FC<BorrowersTabProps> = ({
                 <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block mb-1">
                   {t.loanStartDate}
                 </label>
-                <input
-                  type="date"
+                <DateInputIN
                   value={renewForm.startDate}
-                  onChange={(e) => setRenewForm((f) => ({ ...f, startDate: e.target.value }))}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold text-slate-900 dark:text-slate-100"
+                  onChange={(iso) => setRenewForm((f) => ({ ...f, startDate: iso }))}
+                  lang={lang}
+                  ariaLabel="Renewal Loan Start Date"
                 />
               </div>
 
@@ -1861,11 +1862,11 @@ export const BorrowersTab: React.FC<BorrowersTabProps> = ({
                 <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300 block mb-1">
                   {t.loanStartDate}
                 </label>
-                <input
-                  type="date"
+                <DateInputIN
                   value={profileForm.startDate}
-                  onChange={(e) => setProfileForm((f) => ({ ...f, startDate: e.target.value }))}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold text-slate-900 dark:text-white"
+                  onChange={(iso) => setProfileForm((f) => ({ ...f, startDate: iso }))}
+                  lang={lang}
+                  ariaLabel="Profile Loan Start Date"
                 />
               </div>
             </div>

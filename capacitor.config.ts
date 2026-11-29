@@ -5,8 +5,18 @@ const config: CapacitorConfig = {
   appName: "LineBook Pro",
   webDir: "dist",
   server: {
+    url: "https://sri-lakshmi-ganapati-pi.vercel.app",
+    cleartext: false,
     androidScheme: "https",
-    allowNavigation: ["wa.me", "*.whatsapp.com", "api.whatsapp.com"],
+    allowNavigation: [
+      "sri-lakshmi-ganapati-pi.vercel.app",
+      "wa.me",
+      "*.whatsapp.com",
+      "api.whatsapp.com",
+      "*.firebaseapp.com",
+      "*.googleapis.com",
+      "accounts.google.com",
+    ],
   },
   android: {
     allowMixedContent: false,

@@ -133,3 +133,48 @@ export function formatCurrency(amount: number | string | undefined | null): stri
   const num = Math.round(Number(amount) || 0);
   return `₹${num.toLocaleString("en-IN")}`;
 }
+
+/**
+ * Formats an ISO YYYY-MM-DD date string strictly as DD-MM-YYYY regardless of phone OS/browser locale.
+ */
+export function formatIsoToDDMMYYYY(isoDate: string): string {
+  if (!isoDate) return "";
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDate.trim());
+  if (!match) return isoDate;
+  return `${match[3]}-${match[2]}-${match[1]}`;
+}
+
+/**
+ * Auto-formats typed digits into DD-MM-YYYY (e.g. "29112026" -> "29-11-2026").
+ */
+export function autoFormatDDMMYYYYInput(raw: string): string {
+  const digits = raw.replace(/[^0-9]/g, "").slice(0, 8);
+  if (digits.length <= 2) return digits;
+  if (digits.length <= 4) return `${digits.slice(0, 2)}-${digits.slice(2)}`;
+  return `${digits.slice(0, 2)}-${digits.slice(2, 4)}-${digits.slice(4)}`;
+}
+
+/**
+ * Validates and converts DD-MM-YYYY (or DD/MM/YYYY) into ISO YYYY-MM-DD, or returns null if invalid.
+ */
+export function parseDDMMYYYYToIso(displayStr: string): string | null {
+  const cleaned = displayStr.trim().replace(/\//g, "-");
+  const match = /^(\d{2})-(\d{2})-(\d{4})$/.exec(cleaned);
+  if (!match) return null;
+  const dd = parseInt(match[1], 10);
+  const mm = parseInt(match[2], 10);
+  const yyyy = parseInt(match[3], 10);
+  if (yyyy < 1900 || yyyy > 2100 || mm < 1 || mm > 12 || dd < 1 || dd > 31) {
+    return null;
+  }
+  const dt = new Date(yyyy, mm - 1, dd, 12, 0, 0);
+  if (
+    dt.getFullYear() !== yyyy ||
+    dt.getMonth() !== mm - 1 ||
+    dt.getDate() !== dd
+  ) {
+    return null;
+  }
+  return `${String(yyyy).padStart(4, "0")}-${String(mm).padStart(2, "0")}-${String(dd).padStart(2, "0")}`;
+}
+
