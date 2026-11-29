@@ -283,27 +283,87 @@ export function getFrequencyLabel(
 }
 
 /**
+ * Counts how many scheduled installment due dates have elapsed strictly from
+ * (startDate + 1 period) up to todayStr.
+ * Collection always starts next period (e.g. if given today, elapsed = 0).
+ */
+export function countElapsedInstallmentPeriods(
+  startDateStr: string,
+  todayStr: string,
+  freq: RepaymentFrequency = "weekly"
+): number {
+  if (!startDateStr || !todayStr || startDateStr >= todayStr) return 0;
+  let elapsed = 0;
+  for (let k = 1; k <= 500; k++) {
+    const dueIso = stepPeriodIso(startDateStr, k, freq);
+    if (dueIso <= todayStr) {
+      elapsed = k;
+    } else {
+      break;
+    }
+  }
+  return elapsed;
+}
+
+/**
+ * Default number of skipped periods for an ongoing loan entered mid-cycle:
+ * max(0, elapsed periods since startDate - installments already paid).
+ */
+export function computePreAppSkippedDefault(
+  startDateStr: string,
+  todayStr: string,
+  freq: RepaymentFrequency = "weekly",
+  periodsPaid: number = 0
+): number {
+  const elapsed = countElapsedInstallmentPeriods(startDateStr, todayStr, freq);
+  const paid = Math.max(0, Math.round(Number(periodsPaid) || 0));
+  return Math.max(0, elapsed - paid);
+}
+
+/**
+ * Total number of installments skipped by a borrower (pre-app ongoing skips + in-app skips).
+ * Returns 0 when no installments have been skipped.
+ */
+export function getBorrowerSkippedCount(borrower: Borrower): number {
+  const preSkipped = borrower.isOngoing
+    ? Math.max(0, Math.round(Number(borrower.preAppSkipped) || 0))
+    : 0;
+  const histSkipped = (borrower.history || []).filter((h) => h.status === "skip").length;
+  return preSkipped + histSkipped;
+}
+
+/**
  * Calculates total cash actually paid by a borrower so far (Fix D3)
  * Takes into account actual history entries (paid, short, extra, settlement) plus
- * any pre-app periods paid for ongoing loans.
+ * any pre-app periods and extra/short adjustments for ongoing loans.
+ * Note: skip entries in history are excluded from non-skip count so recording a skip
+ * later never reduces preAppPaid.
  */
 export function calculateTotalPaid(borrower: Borrower): number {
-  const historyPaid = (borrower.history || []).reduce((sum, h) => {
+  const history = borrower.history || [];
+  const historyPaid = history.reduce((sum, h) => {
     if (h.status === "skip") return sum;
     return sum + (Number(h.amtPaid) || 0);
   }, 0);
+
+  const nonSkipHistoryCount = history.filter((h) => h.status !== "skip").length;
 
   let preAppPaid = 0;
   if (
     borrower.isOngoing &&
     !borrower.settledAt &&
-    borrower.weeksPaid > (borrower.history || []).length
+    borrower.weeksPaid > nonSkipHistoryCount
   ) {
-    const prePeriods = borrower.weeksPaid - (borrower.history || []).length;
-    preAppPaid = prePeriods * borrower.weeklyDue;
+    const prePeriods = borrower.weeksPaid - nonSkipHistoryCount;
+    preAppPaid = prePeriods * (Number(borrower.weeklyDue) || 0);
   }
 
-  return historyPaid + preAppPaid;
+  const preAppAdjustment =
+    borrower.isOngoing && !borrower.settledAt
+      ? (Number(borrower.preAppExtraAmt) || 0) - (Number(borrower.preAppShortAmt) || 0)
+      : 0;
+
+  return Math.max(0, historyPaid + preAppPaid + preAppAdjustment);
 }
 
 /**
@@ -320,16 +380,20 @@ export function calculateRemainingBalance(borrower: Borrower): number {
 }
 
 /**
- * Total unpaid short amounts across borrower history (0 once loan is completed or settled early)
+ * Total unpaid short amounts across borrower history + pre-app short (0 once loan is completed or settled early)
  */
 export function calculateTotalShortfall(borrower: Borrower): number {
   if (isBorrowerClosed(borrower)) return 0;
-  return (borrower.history || [])
+  const preShort = borrower.isOngoing
+    ? Math.max(0, Number(borrower.preAppShortAmt) || 0)
+    : 0;
+  const historyShort = (borrower.history || [])
     .filter((h) => h.status === "short")
     .reduce((sum, h) => {
       const unpaid = Math.max(borrower.weeklyDue - (Number(h.amtPaid) || 0), 0);
       return sum + unpaid;
     }, 0);
+  return preShort + historyShort;
 }
 
 /**
@@ -500,6 +564,9 @@ export function renewBorrowerLoan(
     totalReturn: nextTotalReturn,
     weeksPaid: terms.isOngoing ? Math.max(0, Math.round(terms.weeksPaid || 0)) : 0,
     isOngoing: Boolean(terms.isOngoing),
+    preAppSkipped: 0,
+    preAppExtraAmt: 0,
+    preAppShortAmt: 0,
     startDate: terms.startDate || renewDate,
     settledAt: undefined,
     settlementDiscount: undefined,
@@ -1118,15 +1185,42 @@ export function buildLoanCompletedWeeksSummary(
   const preAppCompleted = borrower.isOngoing
     ? Math.max(0, completedPeriods - nonSkipHistCount)
     : 0;
+  const preAppSkipped = borrower.isOngoing
+    ? Math.max(0, Math.round(Number(borrower.preAppSkipped) || 0))
+    : 0;
 
   const items: CompletedWeekItem[] = [];
 
+  const preExtra = borrower.isOngoing ? Math.max(0, Number(borrower.preAppExtraAmt) || 0) : 0;
+  const preShort = borrower.isOngoing ? Math.max(0, Number(borrower.preAppShortAmt) || 0) : 0;
+
   for (let i = 1; i <= preAppCompleted; i++) {
+    const isLastPre = i === preAppCompleted;
+    const amt = isLastPre
+      ? Math.max(0, borrower.weeklyDue + preExtra - preShort)
+      : borrower.weeklyDue;
+    const note =
+      isLastPre && preExtra > 0
+        ? `Includes +₹${preExtra} extra`
+        : isLastPre && preShort > 0
+        ? `Includes -₹${preShort} short`
+        : undefined;
     items.push({
       periodNumber: i,
       date: stepPeriodIso(startDate, i, freq),
       status: "completed_pre",
-      amtPaid: borrower.weeklyDue,
+      amtPaid: amt,
+      note,
+    });
+  }
+
+  for (let s = 1; s <= preAppSkipped; s++) {
+    items.push({
+      periodNumber: items.length + 1,
+      date: stepPeriodIso(startDate, preAppCompleted + s, freq),
+      status: "skip",
+      amtPaid: 0,
+      note: "Skipped",
     });
   }
 
@@ -1142,7 +1236,17 @@ export function buildLoanCompletedWeeksSummary(
   }
 
   const closed = isBorrowerClosed(borrower);
-  const remainingPeriods = closed ? 0 : Math.max(0, totalPeriods - completedPeriods);
+  const inAppSkips = sortedHistory.filter((h) => h.status === "skip").length;
+  const useStrictRemaining = borrower.preAppSkipped !== undefined;
+  const remainingPeriods = closed
+    ? 0
+    : Math.max(
+        0,
+        totalPeriods -
+          completedPeriods -
+          preAppSkipped -
+          (useStrictRemaining ? inAppSkips : 0)
+      );
   const lastDate = items.length > 0 ? items[items.length - 1].date : startDate;
 
   for (let r = 1; r <= remainingPeriods; r++) {
@@ -1173,7 +1277,7 @@ export function buildLoanCompletedWeeksSummary(
     totalPeriods,
     completedPeriods,
     remainingPeriods,
-    skippedCount: sortedHistory.filter((h) => h.status === "skip").length,
+    skippedCount: preAppSkipped + inAppSkips,
     shortCount: sortedHistory.filter((h) => h.status === "short").length,
     items,
   };

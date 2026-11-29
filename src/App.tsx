@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from "react";
+import { Sparkles, ArrowRight } from "lucide-react";
 import { PinScreen } from "./components/PinScreen";
 import { HeaderNav } from "./components/HeaderNav";
 import { BottomTabBar, TabType } from "./components/BottomTabBar";
@@ -36,14 +37,26 @@ import {
   PaidOrFreePlanId,
   applyActivationToProfile,
   applyCloudLicenseToProfile,
+  applyDeviceGrantToProfile,
   evaluateSubscriptionAccess,
   getOrCreateDeviceId,
   isOwnerAdminEmail,
 } from "./utils/licenseUtils";
 import {
+  DEMO_ACTIVE_KEY,
+  DEMO_PREVIEW_DURATION_SECONDS,
+  DEMO_STARTED_AT_KEY,
+  DEMO_USED_KEY,
+  createDemoPreviewSeed,
+  formatDemoCountdown,
+  getRemainingDemoSeconds,
+  shouldOfferDemoPreview,
+} from "./utils/demoPreviewUtils";
+import {
   GoogleVaultUser,
   checkAndAutoBackup,
   checkMyCloudLicense,
+  checkMyDeviceGrant,
   getCurrentGoogleUser,
   signInWithGoogle,
   signOutGoogle,
@@ -107,6 +120,11 @@ export default function App() {
   );
   const [googleSigningIn, setGoogleSigningIn] = useState(false);
   const [checkingCloudLicense, setCheckingCloudLicense] = useState(false);
+  const [checkingDeviceGrant, setCheckingDeviceGrant] = useState(false);
+  const [demoActive, setDemoActive] = useState(false);
+  const [demoSecondsLeft, setDemoSecondsLeft] = useState(
+    DEMO_PREVIEW_DURATION_SECONDS
+  );
   const [paywallCloudError, setPaywallCloudError] = useState<{
     message: string;
     unauthorizedDomain?: string;
@@ -202,6 +220,103 @@ export default function App() {
     return unsubscribe;
   }, []);
 
+  const clearDemoProgress = (markUsed = true) => {
+    clearAllAppData({ includeProfileAndPin: false });
+    try {
+      localStorage.removeItem(DEMO_ACTIVE_KEY);
+      localStorage.removeItem(DEMO_STARTED_AT_KEY);
+      if (markUsed) {
+        localStorage.setItem(DEMO_USED_KEY, "true");
+      }
+    } catch {}
+    setData({ villages: [], borrowers: {} });
+    setCollections({});
+    setExpenses([]);
+    setNewLoansLog([]);
+    setPersonalLog([]);
+    setOpeningBalances({});
+    setHasBackup(Boolean(googleUser));
+    setDemoActive(false);
+    setTab("home");
+  };
+
+  // Check Firestore /device_grants/{deviceId} so lenders can unlock in 1 tap without typing a key or Google Sign-In
+  const handleCheckDeviceGrant = async (silent = false) => {
+    if (
+      !silent &&
+      typeof navigator !== "undefined" &&
+      navigator.onLine === false
+    ) {
+      showToast(
+        lang === "te"
+          ? "ఇంటర్నెట్ లేదు — ఆన్‌లైన్‌లో ఉన్నప్పుడు నొక్కండి లేదా Activation Key వాడండి"
+          : "Offline — connect to internet for 1-Tap Unlock or use an Activation Key",
+        "info"
+      );
+      return;
+    }
+    setCheckingDeviceGrant(true);
+    try {
+      const grant = await checkMyDeviceGrant(deviceId);
+      if (grant) {
+        let wasDemo = demoActive;
+        try {
+          if (localStorage.getItem(DEMO_ACTIVE_KEY) === "true") {
+            wasDemo = true;
+          }
+        } catch {}
+
+        if (grant.status === "active") {
+          if (wasDemo) {
+            clearDemoProgress(true);
+          } else {
+            try {
+              localStorage.setItem(DEMO_USED_KEY, "true");
+            } catch {}
+          }
+        }
+
+        setProfile((prev) => {
+          const next = applyDeviceGrantToProfile(prev, grant);
+          DB.set(STORAGE_KEYS.PROFILE, next);
+          return next;
+        });
+
+        if (!silent) {
+          showToast(
+            grant.status === "revoked"
+              ? lang === "te"
+                ? "లైసెన్స్ నిలిపివేయబడింది"
+                : "License suspended by admin"
+              : lang === "te"
+              ? "డివైస్ అనుమతి ధృవీకరించబడింది! యాప్ అన్‌లాక్ అయింది ✓"
+              : "Device approved! App unlocked ✓",
+            grant.status === "revoked" ? "error" : "success"
+          );
+        }
+      } else if (!silent) {
+        showToast(
+          lang === "te"
+            ? "ఇంకా అడ్మిన్ అనుమతి రాలేదు. పేమెంట్ తర్వాత WhatsApp లో మీ Device ID పంపండి."
+            : "Not approved yet. Send your Device ID on WhatsApp after payment.",
+          "info"
+        );
+      }
+    } catch (err) {
+      console.warn("Device grant check failed:", err);
+      if (!silent) {
+        showToast(
+          lang === "te"
+            ? "అనుమతి తనిఖీ విఫలమైంది (ఇంటర్నెట్ తనిఖీ చేయండి)"
+            : "Could not check approval. Please check internet.",
+          "error"
+        );
+      }
+    } finally {
+      setCheckingDeviceGrant(false);
+    }
+  };
+
   // Check Firestore /licenses whenever a verified non-admin Google user signs in
   const handleCheckCloudLicense = async (silent = false) => {
     if (!googleUser?.emailVerified) return;
@@ -210,6 +325,23 @@ export default function App() {
     try {
       const cloudLic = await checkMyCloudLicense(deviceId);
       if (cloudLic) {
+        let wasDemo = demoActive;
+        try {
+          if (localStorage.getItem(DEMO_ACTIVE_KEY) === "true") {
+            wasDemo = true;
+          }
+        } catch {}
+
+        if (cloudLic.status === "active") {
+          if (wasDemo) {
+            clearDemoProgress(true);
+          } else {
+            try {
+              localStorage.setItem(DEMO_USED_KEY, "true");
+            } catch {}
+          }
+        }
+
         setProfile((prev) => {
           const next = applyCloudLicenseToProfile(prev, cloudLic, deviceId);
           DB.set(STORAGE_KEYS.PROFILE, next);
@@ -249,8 +381,16 @@ export default function App() {
   };
 
   useEffect(() => {
-    if (googleUser?.emailVerified && !isOwnerAdminEmail(googleUser.email, googleUser.emailVerified)) {
-      void handleCheckCloudLicense(true);
+    if (googleUser?.emailVerified) {
+      if (isOwnerAdminEmail(googleUser.email, googleUser.emailVerified)) {
+        try {
+          if (demoActive || localStorage.getItem(DEMO_ACTIVE_KEY) === "true") {
+            clearDemoProgress(true);
+          }
+        } catch {}
+      } else {
+        void handleCheckCloudLicense(true);
+      }
     }
   }, [googleUser?.uid, googleUser?.emailVerified]);
 
@@ -287,6 +427,20 @@ export default function App() {
     expiresAt: string;
     licenseKey: string;
   }) => {
+    let wasDemo = demoActive;
+    try {
+      if (localStorage.getItem(DEMO_ACTIVE_KEY) === "true") {
+        wasDemo = true;
+      }
+    } catch {}
+    if (wasDemo) {
+      clearDemoProgress(true);
+    } else {
+      try {
+        localStorage.setItem(DEMO_USED_KEY, "true");
+      } catch {}
+    }
+
     const nextProfile = applyActivationToProfile(profile, {
       plan: params.plan,
       expiresAt: params.expiresAt,
@@ -303,9 +457,142 @@ export default function App() {
     );
   };
 
-  // Auto-backup to Firebase Cloud on app unlock / session start (only when subscribed)
+  // Trigger / resume one-time 2-Minute Demo Preview on first unlock + auto-check Device Grant approval
   useEffect(() => {
-    if (unlocked) {
+    if (!unlocked) return;
+
+    const accessNow = evaluateSubscriptionAccess({
+      profile,
+      userEmail: googleUser?.email,
+      emailVerified: googleUser?.emailVerified,
+    });
+
+    if (
+      accessNow.reason !== "owner_admin" &&
+      accessNow.reason !== "lifetime_free" &&
+      (typeof navigator === "undefined" || navigator.onLine !== false)
+    ) {
+      void handleCheckDeviceGrant(true);
+    }
+
+    if (accessNow.allowed) {
+      let wasDemo = demoActive;
+      try {
+        if (localStorage.getItem(DEMO_ACTIVE_KEY) === "true") {
+          wasDemo = true;
+        }
+      } catch {}
+      if (wasDemo) {
+        clearDemoProgress(true);
+      }
+      return;
+    }
+
+    let isActiveFlag = false;
+    let startedAtMs = 0;
+    let demoUsed = false;
+    try {
+      isActiveFlag = localStorage.getItem(DEMO_ACTIVE_KEY) === "true";
+      startedAtMs = Number(localStorage.getItem(DEMO_STARTED_AT_KEY) || "0");
+      demoUsed = localStorage.getItem(DEMO_USED_KEY) === "true";
+    } catch {}
+
+    if (isActiveFlag) {
+      const remaining = getRemainingDemoSeconds(startedAtMs, Date.now());
+      if (remaining > 0) {
+        setDemoActive(true);
+        setDemoSecondsLeft(remaining);
+      } else {
+        clearDemoProgress(true);
+        showToast(
+          lang === "te"
+            ? "2 నిమిషాల డెమో సమయం ముగిసింది — కొనసాగించడానికి ప్లాన్ ఎంచుకోండి"
+            : "2-minute free preview ended — choose a plan to continue",
+          "info"
+        );
+      }
+      return;
+    }
+
+    const hasExistingRealData =
+      Object.values(data.borrowers || {}).flat().length > 0 ||
+      Object.keys(collections || {}).length > 0 ||
+      (expenses || []).length > 0 ||
+      (newLoansLog || []).length > 0 ||
+      (personalLog || []).length > 0;
+
+    if (
+      shouldOfferDemoPreview({
+        access: accessNow,
+        hasExistingRealData,
+        demoUsed,
+      })
+    ) {
+      const seed = createDemoPreviewSeed(getTodayStr());
+      const demoData = {
+        villages: seed.villages,
+        borrowers: seed.borrowers,
+      };
+      setData(demoData);
+      setCollections(seed.collections);
+      setExpenses(seed.expenses);
+      setNewLoansLog(seed.newLoansLog);
+      setPersonalLog([]);
+      setOpeningBalances(seed.cashOpening);
+
+      DB.set(STORAGE_KEYS.DATA, demoData);
+      DB.set(STORAGE_KEYS.COLS, seed.collections);
+      DB.set(STORAGE_KEYS.EXP, seed.expenses);
+      DB.set(STORAGE_KEYS.NEW_LOANS, seed.newLoansLog);
+      DB.set(STORAGE_KEYS.PERSONAL, []);
+      DB.set(STORAGE_KEYS.CASH_OPENING, seed.cashOpening);
+
+      try {
+        localStorage.setItem(DEMO_ACTIVE_KEY, "true");
+        localStorage.setItem(DEMO_STARTED_AT_KEY, String(Date.now()));
+      } catch {}
+
+      setDemoActive(true);
+      setDemoSecondsLeft(DEMO_PREVIEW_DURATION_SECONDS);
+      showToast(
+        lang === "te"
+          ? "2 నిమిషాల ఉచిత డెమో ప్రారంభమైంది — అన్ని ఫీచర్లు చూడండి!"
+          : "2-Minute Free Demo started — explore all features!",
+        "info"
+      );
+    }
+  }, [unlocked]);
+
+  // Countdown tick while 2-Minute Demo Preview is running
+  useEffect(() => {
+    if (!unlocked || !demoActive) return;
+
+    const tick = () => {
+      let startedAtMs = 0;
+      try {
+        startedAtMs = Number(localStorage.getItem(DEMO_STARTED_AT_KEY) || "0");
+      } catch {}
+      const remaining = getRemainingDemoSeconds(startedAtMs, Date.now());
+      setDemoSecondsLeft(remaining);
+      if (remaining <= 0) {
+        clearDemoProgress(true);
+        showToast(
+          lang === "te"
+            ? "2 నిమిషాల డెమో సమయం ముగిసింది — కొనసాగించడానికి ప్లాన్ ఎంచుకోండి"
+            : "2-Minute demo ended — choose a plan to continue",
+          "info"
+        );
+      }
+    };
+
+    tick();
+    const interval = setInterval(tick, 1000);
+    return () => clearInterval(interval);
+  }, [unlocked, demoActive, lang]);
+
+  // Auto-backup to Firebase Cloud on app unlock / session start (only when genuinely subscribed, never during demo)
+  useEffect(() => {
+    if (unlocked && !demoActive) {
       const accessNow = evaluateSubscriptionAccess({
         profile,
         userEmail: googleUser?.email,
@@ -315,7 +602,7 @@ export default function App() {
         checkAndAutoBackup();
       }
     }
-  }, [unlocked, profile.subscriptionStatus, googleUser?.uid]);
+  }, [unlocked, demoActive, profile.subscriptionStatus, googleUser?.uid]);
 
   // Update Handlers that persist to storage
   const handleUpdateData = (newData: {
@@ -339,8 +626,10 @@ export default function App() {
     setData(newData);
     DB.set(STORAGE_KEYS.DATA, newData);
 
-    // Auto-backup to Firebase Cloud in background
-    checkAndAutoBackup(true);
+    // Auto-backup to Firebase Cloud in background (never during demo preview)
+    if (!demoActive) {
+      checkAndAutoBackup(true);
+    }
   };
 
   const handleUpdatePin = (newPin: string) => {
@@ -384,8 +673,10 @@ export default function App() {
     setNewLoansLog(updated);
     DB.set(STORAGE_KEYS.NEW_LOANS, updated);
 
-    // Auto-backup to Firebase Cloud in background
-    checkAndAutoBackup(true);
+    // Auto-backup to Firebase Cloud in background (never during demo preview)
+    if (!demoActive) {
+      checkAndAutoBackup(true);
+    }
   };
 
   const handleAddExpense = (expense: ExpenseItem) => {
@@ -502,14 +793,14 @@ export default function App() {
     );
   }
 
-  // 2. Hard SaaS Subscription Gate — NO operational function works until subscribed or Owner Admin signed in
+  // 2. Hard SaaS Subscription Gate — NO operational function works after the one-time 2-Min Demo ends until subscribed
   const subscriptionAccess = evaluateSubscriptionAccess({
     profile,
     userEmail: googleUser?.email,
     emailVerified: googleUser?.emailVerified,
   });
 
-  if (!subscriptionAccess.allowed) {
+  if (!subscriptionAccess.allowed && !demoActive) {
     return (
       <>
         {toast && (
@@ -538,6 +829,7 @@ export default function App() {
           googleUser={googleUser}
           googleSigningIn={googleSigningIn}
           checkingCloudLicense={checkingCloudLicense}
+          checkingDeviceGrant={checkingDeviceGrant}
           cloudAuthError={paywallCloudError}
           onToggleLang={handleToggleLang}
           onToggleTheme={handleToggleTheme}
@@ -546,6 +838,7 @@ export default function App() {
           onGoogleSignIn={handlePaywallGoogleSignIn}
           onGoogleSignOut={handlePaywallGoogleSignOut}
           onCheckCloudLicense={() => handleCheckCloudLicense(false)}
+          onCheckDeviceGrant={() => handleCheckDeviceGrant(false)}
           showToast={showToast}
         />
       </>
@@ -632,6 +925,52 @@ export default function App() {
         onToggleTheme={handleToggleTheme}
         onLock={() => setUnlocked(false)}
       />
+
+      {/* 2-Minute Free Demo Countdown Banner with Skip & Subscribe */}
+      {demoActive && (
+        <div
+          role="region"
+          aria-label="Free Demo Preview Timer"
+          className="print:hidden w-full max-w-lg md:max-w-3xl lg:max-w-5xl mx-auto px-3 pt-2.5"
+        >
+          <div className="rounded-2xl bg-gradient-to-r from-[#0B1728] via-[#13294B] to-[#0B1728] text-white border border-amber-400/50 px-3.5 py-2.5 shadow-md flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-400 text-slate-950 font-black text-[10px] uppercase tracking-wider shrink-0">
+                <Sparkles className="w-3 h-3" />
+                <span>{lang === "te" ? "2 ని. డెమో" : "2-MIN DEMO"}</span>
+              </span>
+              <span
+                data-testid="demo-countdown"
+                className="font-mono font-black text-xs sm:text-sm text-amber-300 tabular-nums shrink-0"
+              >
+                {formatDemoCountdown(demoSecondsLeft)}
+              </span>
+              <span className="text-[11px] text-slate-200 truncate hidden sm:inline">
+                {lang === "te"
+                  ? "నమూనా డేటా — ముగిసాక ఆటోమేటిక్‌గా క్లియర్ అవుతుంది"
+                  : "Sample preview — demo progress clears automatically"}
+              </span>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                clearDemoProgress(true);
+                showToast(
+                  lang === "te"
+                    ? "డెమో డేటా క్లియర్ అయింది — మీ ప్లాన్ ఎంచుకోండి"
+                    : "Demo cleared — choose a subscription plan",
+                  "info"
+                );
+              }}
+              className="px-3 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-[11px] flex items-center gap-1 shrink-0 cursor-pointer shadow-sm transition-all"
+            >
+              <span>{lang === "te" ? "స్కిప్ & ప్లాన్స్" : "Skip & Subscribe"}</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Tab Screen Router */}
       <main className="flex-1 w-full max-w-lg md:max-w-3xl lg:max-w-5xl mx-auto">

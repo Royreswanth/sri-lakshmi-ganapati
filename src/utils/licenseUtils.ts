@@ -351,7 +351,12 @@ export function applyActivationToProfile(
     expiresAt: string;
     licenseKey: string;
     deviceId: string;
-    activatedBy: "activation_key" | "cloud_license" | "legacy_family" | "owner_admin";
+    activatedBy:
+      | "activation_key"
+      | "cloud_license"
+      | "device_grant"
+      | "legacy_family"
+      | "owner_admin";
   }
 ): BusinessProfile {
   return {
@@ -385,6 +390,31 @@ export function applyCloudLicenseToProfile(
     licenseKey: license.activationKey,
     deviceId: license.deviceId || deviceId,
     activatedBy: "cloud_license",
+  });
+}
+
+export function applyDeviceGrantToProfile(
+  profile: BusinessProfile,
+  grant: {
+    deviceId: string;
+    plan: PaidOrFreePlanId;
+    status: "active" | "revoked";
+    expiresAt: string;
+  }
+): BusinessProfile {
+  if (grant.status === "revoked") {
+    return {
+      ...profile,
+      subscriptionStatus: "revoked",
+      subscriptionExpiresAt: grant.expiresAt,
+    };
+  }
+  return applyActivationToProfile(profile, {
+    plan: grant.plan,
+    expiresAt: grant.expiresAt,
+    licenseKey: `CLOUD-DEVICE-${grant.deviceId}`,
+    deviceId: grant.deviceId,
+    activatedBy: "device_grant",
   });
 }
 

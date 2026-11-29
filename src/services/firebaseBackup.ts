@@ -5,8 +5,6 @@ import {
   getDoc,
   getDocFromServer,
   getDocs,
-  setDoc,
-  updateDoc,
   collection,
   query,
   where,
@@ -24,7 +22,7 @@ import {
   User,
 } from "firebase/auth";
 import firebaseConfig from "../../firebase-applet-config.json";
-import { CloudLicenseRecord } from "../types";
+import { CloudLicenseRecord, DeviceGrantRecord } from "../types";
 import {
   generateBackupPayload,
   restoreBackupPayload,
@@ -536,8 +534,30 @@ export async function checkMyCloudLicense(
 }
 
 /**
- * Owner-Admin only: Provision or renew a lender license in `/licenses/{licenseId}` and
- * automatically generate its cryptographic device-bound Activation Key.
+ * Check Firestore `/device_grants/{deviceId}` directly using the lender's unique Device ID
+ * (works on BOTH Chrome Web and Android APK without requiring Google Sign-In or typing a key).
+ */
+export async function checkMyDeviceGrant(
+  currentDeviceId: string
+): Promise<DeviceGrantRecord | null> {
+  const normDevice = normalizeDeviceId(currentDeviceId);
+  if (!/^LBP-[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(normDevice)) {
+    return null;
+  }
+  const path = `device_grants/${normDevice}`;
+  try {
+    const snap = await getDoc(doc(db, "device_grants", normDevice));
+    if (!snap.exists()) return null;
+    return snap.data() as DeviceGrantRecord;
+  } catch (error) {
+    console.warn(`Device grant check skipped (${path}):`, error);
+    return null;
+  }
+}
+
+/**
+ * Owner-Admin only: Provision or renew a lender license in BOTH `/licenses/{licenseId}` and
+ * zero-PII `/device_grants/{deviceId}` atomically, and generate its offline Activation Key.
  */
 export async function grantOrUpdateCloudLicense(params: {
   deviceId: string;
@@ -588,18 +608,26 @@ export async function grantOrUpdateCloudLicense(params: {
 
   const path = `licenses/${licenseId}`;
   const docRef = doc(db, "licenses", licenseId);
+  const isExactDeviceCode = /^LBP-[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(licenseId);
+  const grantRef = doc(db, "device_grants", licenseId);
 
   try {
     let exists = false;
+    let grantExists = false;
     try {
       const snap = await getDoc(docRef);
       exists = snap.exists();
+      if (isExactDeviceCode) {
+        const gSnap = await getDoc(grantRef);
+        grantExists = gSnap.exists();
+      }
     } catch (err) {
       handleFirestoreError(err, OperationType.GET, path);
     }
 
+    const batch = writeBatch(db);
     if (exists) {
-      await updateDoc(docRef, {
+      batch.update(docRef, {
         lenderEmail,
         businessName,
         plan: params.plan,
@@ -609,7 +637,7 @@ export async function grantOrUpdateCloudLicense(params: {
         updatedAt: serverTimestamp(),
       });
     } else {
-      await setDoc(docRef, {
+      batch.set(docRef, {
         licenseId,
         deviceId: licenseId,
         lenderEmail,
@@ -624,9 +652,34 @@ export async function grantOrUpdateCloudLicense(params: {
       });
     }
 
+    if (isExactDeviceCode) {
+      if (grantExists) {
+        batch.update(grantRef, {
+          businessName,
+          plan: params.plan,
+          status: "active",
+          expiresAt,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        batch.set(grantRef, {
+          deviceId: licenseId,
+          businessName,
+          plan: params.plan,
+          status: "active",
+          expiresAt,
+          grantedBy: currentUser.uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    }
+
+    await batch.commit();
+
     return {
       success: true,
-      message: `Cloud license saved for ${licenseId} ✓`,
+      message: `Approved ${licenseId} (${businessName}) ✓ Lender can now tap Check Approval or enter key.`,
       license: {
         licenseId,
         deviceId: licenseId,
@@ -645,7 +698,7 @@ export async function grantOrUpdateCloudLicense(params: {
 }
 
 /**
- * Owner-Admin only: Revoke a cloud license immediately.
+ * Owner-Admin only: Revoke a cloud license and matching device_grant immediately.
  */
 export async function revokeCloudLicense(licenseId: string): Promise<{
   success: boolean;
@@ -665,10 +718,22 @@ export async function revokeCloudLicense(licenseId: string): Promise<{
   const normId = normalizeDeviceId(licenseId);
   const path = `licenses/${normId}`;
   try {
-    await updateDoc(doc(db, "licenses", normId), {
+    const batch = writeBatch(db);
+    batch.update(doc(db, "licenses", normId), {
       status: "revoked",
       updatedAt: serverTimestamp(),
     });
+    if (/^LBP-[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(normId)) {
+      const grantRef = doc(db, "device_grants", normId);
+      const gSnap = await getDoc(grantRef);
+      if (gSnap.exists()) {
+        batch.update(grantRef, {
+          status: "revoked",
+          updatedAt: serverTimestamp(),
+        });
+      }
+    }
+    await batch.commit();
     return {
       success: true,
       message: `License ${normId} revoked.`,

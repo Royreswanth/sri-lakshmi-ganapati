@@ -51,6 +51,9 @@ import {
   applyCollectionEntriesIdempotently,
   calculateInstallmentDueFromTotal,
   computeImpliedInterestPct,
+  computePreAppSkippedDefault,
+  countElapsedInstallmentPeriods,
+  getBorrowerSkippedCount,
   getDaysSinceScheduledDay,
   getFrequencyLabel,
   getFrequencyShortPrefix,
@@ -73,6 +76,7 @@ import {
 } from "../utils/whatsapp";
 import { WhatsAppReceiptModal } from "./WhatsAppReceiptModal";
 import { WhatsAppReminderCenter } from "./WhatsAppReminderCenter";
+import { BorrowerCalendarModal } from "./BorrowerCalendarModal";
 
 interface CollectTabProps {
   data: { villages: Village[]; borrowers: Record<string, Borrower[]> };
@@ -161,6 +165,10 @@ export const CollectTab: React.FC<CollectTabProps> = ({
     startDate: getTodayStr(),
     isOngoing: false,
     weeksPaid: "0",
+    weeksSkipped: "0",
+    weeksSkippedManual: false,
+    preAppAdjustType: "none" as "none" | "extra" | "short",
+    preAppAdjustAmt: "",
     hasWhatsApp: true,
     disableReceipt: false,
     disableReminder: false,
@@ -190,6 +198,7 @@ export const CollectTab: React.FC<CollectTabProps> = ({
     address: "",
   });
   const [deleteConfirmBorrower, setDeleteConfirmBorrower] = useState<Borrower | null>(null);
+  const [calendarModalBorrower, setCalendarModalBorrower] = useState<Borrower | null>(null);
 
   const t = translations[lang];
   const todayStr = getTodayStr();
@@ -557,11 +566,22 @@ export const CollectTab: React.FC<CollectTabProps> = ({
       weeklyOverride: parseInt(newBorrowerForm.weeklyOverride, 10) || 0,
     });
     const loan = resolvedTerms.loanAmt;
-    const weeks = resolvedTerms.periods;
+    const basePeriods = resolvedTerms.periods;
     const weeklyDue = resolvedTerms.weeklyDue;
     const totalReturn = resolvedTerms.totalReturn;
     const pct = resolvedTerms.interestPct;
-    const weeksPaid = newBorrowerForm.isOngoing ? parseInt(newBorrowerForm.weeksPaid) || 0 : 0;
+    const weeksPaid = newBorrowerForm.isOngoing
+      ? Math.max(0, parseInt(newBorrowerForm.weeksPaid, 10) || 0)
+      : 0;
+    const preAppSkipped = newBorrowerForm.isOngoing
+      ? Math.max(0, parseInt(newBorrowerForm.weeksSkipped, 10) || 0)
+      : 0;
+    const adjustVal = Math.max(0, parseInt(newBorrowerForm.preAppAdjustAmt, 10) || 0);
+    const preAppExtraAmt =
+      newBorrowerForm.isOngoing && newBorrowerForm.preAppAdjustType === "extra" ? adjustVal : 0;
+    const preAppShortAmt =
+      newBorrowerForm.isOngoing && newBorrowerForm.preAppAdjustType === "short" ? adjustVal : 0;
+    const weeks = basePeriods + preAppSkipped;
 
     const newBorrower: Borrower = {
       id: `b${Date.now()}`,
@@ -581,6 +601,9 @@ export const CollectTab: React.FC<CollectTabProps> = ({
       weeksPaid,
       startDate: newBorrowerForm.startDate || todayStr,
       isOngoing: newBorrowerForm.isOngoing,
+      preAppSkipped,
+      preAppExtraAmt,
+      preAppShortAmt,
       history: [],
       hasWhatsApp: newBorrowerForm.hasWhatsApp,
       disableReceipt: newBorrowerForm.disableReceipt,
@@ -642,6 +665,10 @@ export const CollectTab: React.FC<CollectTabProps> = ({
       startDate: todayStr,
       isOngoing: false,
       weeksPaid: "0",
+      weeksSkipped: "0",
+      weeksSkippedManual: false,
+      preAppAdjustType: "none",
+      preAppAdjustAmt: "",
       hasWhatsApp: true,
       disableReceipt: false,
       disableReminder: false,
@@ -1334,7 +1361,7 @@ export const CollectTab: React.FC<CollectTabProps> = ({
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-1.5 shrink-0">
+                    <div className="flex items-center gap-1 shrink-0">
                       {b.settledAt ? (
                         <span className="px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950/70 text-emerald-800 dark:text-emerald-300 text-[10px] font-bold">
                           ✓ {t.settledEarlyBadge}
@@ -1344,15 +1371,47 @@ export const CollectTab: React.FC<CollectTabProps> = ({
                           {lang === "te" ? "✓ పూర్తయింది" : "✓ Completed"}
                         </span>
                       ) : (
-                        <span className="px-2 py-0.5 rounded-full bg-blue-50 dark:bg-blue-950/60 border border-blue-200 dark:border-blue-800 text-blue-800 dark:text-blue-300 text-[10px] font-bold tabular-nums">
-                          {freqPrefix} {b.weeksPaid}/{b.durationWeeks || 12}
-                        </span>
+                        (() => {
+                          const skippedCount = getBorrowerSkippedCount(b);
+                          return (
+                            <div className="flex flex-col items-center leading-none">
+                              <span
+                                data-testid={`skip-count-${b.id}`}
+                                className={`text-[9px] font-black tabular-nums mb-0.5 ${
+                                  skippedCount > 0
+                                    ? "text-rose-600 dark:text-rose-400"
+                                    : "text-slate-500 dark:text-slate-400"
+                                }`}
+                                title={
+                                  lang === "te"
+                                    ? `దాటవేసిన వారాలు: ${skippedCount}`
+                                    : `Skipped weeks: ${skippedCount}`
+                                }
+                              >
+                                {skippedCount}
+                              </span>
+                              <span className="px-2 py-0.5 rounded-full bg-blue-50 dark:bg-blue-950/60 border border-blue-200 dark:border-blue-800 text-blue-800 dark:text-blue-300 text-[10px] font-bold tabular-nums">
+                                {freqPrefix} {b.weeksPaid}/{b.durationWeeks || 12}
+                              </span>
+                            </div>
+                          );
+                        })()
                       )}
+
+                      <button
+                        type="button"
+                        onClick={() => setCalendarModalBorrower(b)}
+                        className="w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-blue-50 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-800 flex items-center justify-center text-blue-700 dark:text-blue-300 cursor-pointer hover:bg-blue-100 dark:hover:bg-blue-900/50 shrink-0"
+                        title={lang === "te" ? `${b.name} వారాల క్యాలెండర్` : `${b.name} Schedule Calendar`}
+                        aria-label={`Calendar for ${b.name}`}
+                      >
+                        <Calendar className="w-3.5 h-3.5" />
+                      </button>
 
                       {telHref && (
                         <a
                           href={telHref}
-                          className="w-9 h-9 rounded-full bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 flex items-center justify-center text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50"
+                          className="w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 flex items-center justify-center text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 shrink-0"
                           title={`${t.callNow} ${b.name}`}
                           aria-label={`${t.callNow} ${b.name}`}
                         >
@@ -1382,8 +1441,9 @@ export const CollectTab: React.FC<CollectTabProps> = ({
                             address: b.address || "",
                           });
                         }}
-                        className="w-9 h-9 rounded-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-600 dark:text-slate-300 cursor-pointer hover:bg-slate-200 dark:hover:bg-slate-700"
+                        className="w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-600 dark:text-slate-300 cursor-pointer hover:bg-slate-200 dark:hover:bg-slate-700 shrink-0"
                         title={lang === "te" ? `${b.name} వివరాలు మార్చండి` : `Edit ${b.name}`}
+                        aria-label={`Edit ${b.name}`}
                       >
                         <Edit2 className="w-3.5 h-3.5" />
                       </button>
@@ -1391,8 +1451,9 @@ export const CollectTab: React.FC<CollectTabProps> = ({
                       <button
                         type="button"
                         onClick={() => setDeleteConfirmBorrower(b)}
-                        className="w-9 h-9 rounded-full bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 flex items-center justify-center text-red-600 dark:text-red-400 cursor-pointer hover:bg-red-100 dark:hover:bg-red-950/60"
+                        className="w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 flex items-center justify-center text-red-600 dark:text-red-400 cursor-pointer hover:bg-red-100 dark:hover:bg-red-950/60 shrink-0"
                         title={lang === "te" ? `${b.name} ను తొలగించు` : `Delete ${b.name}`}
+                        aria-label={`Delete ${b.name}`}
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
@@ -1852,7 +1913,12 @@ export const CollectTab: React.FC<CollectTabProps> = ({
                 <button
                   type="button"
                   onClick={() =>
-                    setNewBorrowerForm((f) => ({ ...f, isOngoing: false }))
+                    setNewBorrowerForm((f) => ({
+                      ...f,
+                      isOngoing: false,
+                      weeksSkipped: "0",
+                      weeksSkippedManual: false,
+                    }))
                   }
                   className={`flex-1 min-h-[40px] py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
                     !newBorrowerForm.isOngoing
@@ -1865,7 +1931,19 @@ export const CollectTab: React.FC<CollectTabProps> = ({
                 <button
                   type="button"
                   onClick={() =>
-                    setNewBorrowerForm((f) => ({ ...f, isOngoing: true }))
+                    setNewBorrowerForm((f) => ({
+                      ...f,
+                      isOngoing: true,
+                      weeksSkippedManual: false,
+                      weeksSkipped: String(
+                        computePreAppSkippedDefault(
+                          f.startDate || todayStr,
+                          todayStr,
+                          f.repaymentFreq,
+                          parseInt(f.weeksPaid, 10) || 0
+                        )
+                      ),
+                    }))
                   }
                   className={`flex-1 min-h-[40px] py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
                     newBorrowerForm.isOngoing
@@ -1982,9 +2060,23 @@ export const CollectTab: React.FC<CollectTabProps> = ({
                     <input
                       type="date"
                       value={newBorrowerForm.startDate}
-                      onChange={(e) =>
-                        setNewBorrowerForm((f) => ({ ...f, startDate: e.target.value }))
-                      }
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setNewBorrowerForm((f) => {
+                          const next = { ...f, startDate: val };
+                          if (next.isOngoing && !next.weeksSkippedManual) {
+                            next.weeksSkipped = String(
+                              computePreAppSkippedDefault(
+                                val || todayStr,
+                                todayStr,
+                                next.repaymentFreq,
+                                parseInt(next.weeksPaid, 10) || 0
+                              )
+                            );
+                          }
+                          return next;
+                        });
+                      }}
                       className="w-full px-2.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 text-xs outline-none font-bold focus:border-blue-500"
                     />
                   </div>
@@ -2181,11 +2273,26 @@ export const CollectTab: React.FC<CollectTabProps> = ({
                         key={fq}
                         type="button"
                         onClick={() =>
-                          setNewBorrowerForm((f) => ({
-                            ...f,
-                            repaymentFreq: fq,
-                            durationWeeks: fq === "daily" ? "60" : fq === "monthly" ? "10" : "12",
-                          }))
+                          setNewBorrowerForm((f) => {
+                            const nextDuration =
+                              fq === "daily" ? "60" : fq === "monthly" ? "10" : "12";
+                            const next = {
+                              ...f,
+                              repaymentFreq: fq,
+                              durationWeeks: nextDuration,
+                            };
+                            if (next.isOngoing && !next.weeksSkippedManual) {
+                              next.weeksSkipped = String(
+                                computePreAppSkippedDefault(
+                                  next.startDate || todayStr,
+                                  todayStr,
+                                  fq,
+                                  parseInt(next.weeksPaid, 10) || 0
+                                )
+                              );
+                            }
+                            return next;
+                          })
                         }
                         className={`min-h-[38px] py-1.5 rounded-lg text-xs font-bold cursor-pointer transition-all ${
                           newBorrowerForm.repaymentFreq === fq
@@ -2423,25 +2530,215 @@ export const CollectTab: React.FC<CollectTabProps> = ({
                   );
                 })()}
 
-                {newBorrowerForm.isOngoing && (
-                  <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/50 p-3 rounded-xl">
-                    <label className="text-xs font-bold text-amber-900 dark:text-amber-300 block mb-1">
-                      {lang === "te" ? "ఇప్పటికే చెల్లించిన వాయిదాలు" : "Installments Already Paid"}
-                    </label>
-                    <input
-                      type="number"
-                      placeholder={lang === "te" ? "ఉదా. 4" : "e.g. 4"}
-                      value={newBorrowerForm.weeksPaid}
-                      onChange={(e) =>
-                        setNewBorrowerForm((f) => ({
-                          ...f,
-                          weeksPaid: e.target.value,
-                        }))
-                      }
-                      className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 text-sm outline-none font-bold tabular-nums"
-                    />
-                  </div>
-                )}
+                {newBorrowerForm.isOngoing && (() => {
+                  const basePeriods = Math.max(1, parseInt(newBorrowerForm.durationWeeks, 10) || 12);
+                  const previewTerms = resolveLoanTermsByMode({
+                    mode: loanEntryMode,
+                    loanAmtInput: parseInt(newBorrowerForm.loanAmt, 10) || 0,
+                    interestPctInput: parseFloat(newBorrowerForm.interestPct) || 0,
+                    totalPayableInput: parseInt(newBorrowerForm.totalPayable, 10) || 0,
+                    periods: basePeriods,
+                    weeklyOverride: parseInt(newBorrowerForm.weeklyOverride, 10) || 0,
+                  });
+                  const elapsedCount = countElapsedInstallmentPeriods(
+                    newBorrowerForm.startDate || todayStr,
+                    todayStr,
+                    newBorrowerForm.repaymentFreq
+                  );
+                  const paidVal = Math.max(0, parseInt(newBorrowerForm.weeksPaid, 10) || 0);
+                  const skippedVal = Math.max(0, parseInt(newBorrowerForm.weeksSkipped, 10) || 0);
+                  const adjustAmtVal = Math.max(
+                    0,
+                    parseInt(newBorrowerForm.preAppAdjustAmt, 10) || 0
+                  );
+                  const prePaidRupees = Math.max(
+                    0,
+                    paidVal * previewTerms.weeklyDue +
+                      (newBorrowerForm.preAppAdjustType === "extra"
+                        ? adjustAmtVal
+                        : newBorrowerForm.preAppAdjustType === "short"
+                        ? -adjustAmtVal
+                        : 0)
+                  );
+                  const remRupees = Math.max(0, previewTerms.totalReturn - prePaidRupees);
+                  const finalDuration = basePeriods + skippedVal;
+
+                  return (
+                    <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/50 p-3 rounded-xl space-y-2.5">
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <label className="text-[11px] font-bold text-amber-900 dark:text-amber-300 block mb-1">
+                            {lang === "te" ? "చెల్లించిన వాయిదాలు" : "Paid Already"}
+                          </label>
+                          <input
+                            type="number"
+                            min="0"
+                            aria-label="Installments Already Paid"
+                            placeholder={lang === "te" ? "ఉదా. 2" : "e.g. 2"}
+                            value={newBorrowerForm.weeksPaid}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setNewBorrowerForm((f) => {
+                                const next = { ...f, weeksPaid: val };
+                                if (!next.weeksSkippedManual) {
+                                  next.weeksSkipped = String(
+                                    computePreAppSkippedDefault(
+                                      next.startDate || todayStr,
+                                      todayStr,
+                                      next.repaymentFreq,
+                                      parseInt(val, 10) || 0
+                                    )
+                                  );
+                                }
+                                return next;
+                              });
+                            }}
+                            className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 text-sm outline-none font-bold tabular-nums"
+                          />
+                        </div>
+
+                        <div>
+                          <div className="flex items-center justify-between mb-1">
+                            <label className="text-[11px] font-bold text-amber-900 dark:text-amber-300">
+                              {lang === "te" ? "దాటవేసినవి (Skipped)" : "Skipped Weeks"}
+                            </label>
+                            {newBorrowerForm.weeksSkippedManual && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setNewBorrowerForm((f) => ({
+                                    ...f,
+                                    weeksSkippedManual: false,
+                                    weeksSkipped: String(
+                                      computePreAppSkippedDefault(
+                                        f.startDate || todayStr,
+                                        todayStr,
+                                        f.repaymentFreq,
+                                        parseInt(f.weeksPaid, 10) || 0
+                                      )
+                                    ),
+                                  }))
+                                }
+                                className="text-[10px] font-extrabold text-blue-700 dark:text-blue-300 underline cursor-pointer"
+                              >
+                                Auto
+                              </button>
+                            )}
+                          </div>
+                          <input
+                            type="number"
+                            min="0"
+                            aria-label="Skipped Weeks"
+                            placeholder="0"
+                            value={newBorrowerForm.weeksSkipped}
+                            onChange={(e) =>
+                              setNewBorrowerForm((f) => ({
+                                ...f,
+                                weeksSkipped: e.target.value,
+                                weeksSkippedManual: true,
+                              }))
+                            }
+                            className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 text-sm outline-none font-bold tabular-nums"
+                          />
+                        </div>
+                      </div>
+
+                      {/* Pre-App Extra or Short Amount Option */}
+                      <div className="space-y-1.5">
+                        <label className="text-[11px] font-bold text-amber-900 dark:text-amber-300 block">
+                          {lang === "te"
+                            ? "పాత అదనపు / తక్కువ మొత్తం (ఐచ్ఛికం)"
+                            : "Extra or Short Amount Already Paid"}
+                        </label>
+                        <div className="grid grid-cols-3 gap-1 bg-white/80 dark:bg-slate-900/70 p-1 rounded-xl border border-amber-200 dark:border-amber-800/60">
+                          {(
+                            [
+                              ["none", lang === "te" ? "సరిగ్గా" : "Exact"],
+                              ["extra", lang === "te" ? "+ అదనపు" : "+ Extra"],
+                              ["short", lang === "te" ? "− తక్కువ" : "− Short"],
+                            ] as const
+                          ).map(([key, label]) => (
+                            <button
+                              key={key}
+                              type="button"
+                              onClick={() =>
+                                setNewBorrowerForm((f) => ({
+                                  ...f,
+                                  preAppAdjustType: key,
+                                  preAppAdjustAmt: key === "none" ? "" : f.preAppAdjustAmt,
+                                }))
+                              }
+                              className={`min-h-[34px] rounded-lg text-[11px] font-extrabold cursor-pointer transition-all ${
+                                newBorrowerForm.preAppAdjustType === key
+                                  ? key === "extra"
+                                    ? "bg-emerald-600 text-white shadow-xs"
+                                    : key === "short"
+                                    ? "bg-amber-600 text-white shadow-xs"
+                                    : "bg-[#1E3A8A] text-white shadow-xs"
+                                  : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                              }`}
+                            >
+                              {label}
+                            </button>
+                          ))}
+                        </div>
+
+                        {newBorrowerForm.preAppAdjustType !== "none" && (
+                          <input
+                            type="number"
+                            min="0"
+                            aria-label={
+                              newBorrowerForm.preAppAdjustType === "extra"
+                                ? "Pre-app Extra Amount"
+                                : "Pre-app Short Amount"
+                            }
+                            placeholder={
+                              newBorrowerForm.preAppAdjustType === "extra"
+                                ? lang === "te"
+                                  ? "అదనపు మొత్తం (₹) ఉదా. 500"
+                                  : "Extra amount paid (₹) e.g. 500"
+                                : lang === "te"
+                                ? "తక్కువ మిగిలిన బాకీ (₹) ఉదా. 300"
+                                : "Shortfall amount (₹) e.g. 300"
+                            }
+                            value={newBorrowerForm.preAppAdjustAmt}
+                            onChange={(e) =>
+                              setNewBorrowerForm((f) => ({
+                                ...f,
+                                preAppAdjustAmt: e.target.value,
+                              }))
+                            }
+                            className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 text-sm outline-none font-bold tabular-nums"
+                          />
+                        )}
+                      </div>
+
+                      {/* Live Summary Strip */}
+                      <div className="px-2.5 py-2 rounded-lg bg-white/85 dark:bg-slate-900/75 border border-amber-200/80 dark:border-amber-800/50 text-[11px] space-y-0.5 tabular-nums">
+                        <div className="flex items-center justify-between text-slate-600 dark:text-slate-300 font-semibold">
+                          <span>
+                            {lang === "te"
+                              ? `గడిచినవి: ${elapsedCount} · దాటవేత: ${skippedVal}`
+                              : `Elapsed: ${elapsedCount} · Skipped: ${skippedVal}`}
+                          </span>
+                          <span className="font-black text-blue-800 dark:text-blue-300">
+                            {lang === "te"
+                              ? `మొత్తం వారాలు: ${finalDuration}`
+                              : `Total: ${basePeriods}+${skippedVal}=${finalDuration}`}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between font-bold">
+                          <span className="text-emerald-700 dark:text-emerald-400">
+                            {lang === "te" ? "చెల్లింపు:" : "Paid:"} {formatCurrency(prePaidRupees)}
+                          </span>
+                          <span className="text-rose-700 dark:text-rose-400">
+                            {lang === "te" ? "మిగిలిన బాకీ:" : "Remaining:"} {formatCurrency(remRupees)}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 <div className="flex gap-2 pt-2">
                   <button
@@ -2470,6 +2767,15 @@ export const CollectTab: React.FC<CollectTabProps> = ({
             lang={lang}
             onClose={() => setShowReminderCenter(false)}
             showToast={showToast}
+          />
+        )}
+
+        {calendarModalBorrower && (
+          <BorrowerCalendarModal
+            borrower={calendarModalBorrower}
+            villageName={selectedVillage.name}
+            lang={lang}
+            onClose={() => setCalendarModalBorrower(null)}
           />
         )}
       </div>
@@ -2671,6 +2977,16 @@ export const CollectTab: React.FC<CollectTabProps> = ({
                         <h4 className="font-extrabold text-slate-900 dark:text-slate-100 text-sm leading-tight truncate">
                           {b.name}
                         </h4>
+
+                        <button
+                          type="button"
+                          onClick={() => setCalendarModalBorrower(b)}
+                          className="w-6 h-6 rounded-full bg-blue-50 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-800 inline-flex items-center justify-center text-blue-700 dark:text-blue-300 shrink-0 cursor-pointer"
+                          title={lang === "te" ? `${b.name} వారాల క్యాలెండర్` : `${b.name} Calendar`}
+                          aria-label={`Calendar for ${b.name}`}
+                        >
+                          <Calendar className="w-3 h-3" />
+                        </button>
 
                         {telHref && (
                           <a
@@ -3117,6 +3433,15 @@ export const CollectTab: React.FC<CollectTabProps> = ({
             lang={lang}
             onClose={() => setReceiptModalData(null)}
             showToast={showToast}
+          />
+        )}
+
+        {calendarModalBorrower && (
+          <BorrowerCalendarModal
+            borrower={calendarModalBorrower}
+            villageName={selectedVillage.name}
+            lang={lang}
+            onClose={() => setCalendarModalBorrower(null)}
           />
         )}
       </div>

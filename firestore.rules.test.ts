@@ -65,11 +65,25 @@ test("Dirty Dozen #13 & #14: Admin-only /licenses writes with verified email che
   assert.match(rulesText, /match\s+\/licenses\/\{licenseId\}[\s\S]*existing\(\)\.lenderEmail\s*!=\s*''\s*&&\s*existing\(\)\.lenderEmail\s*==\s*request\.auth\.token\.email/);
 });
 
-test("Blueprint sync check: firebase-blueprint.json paths match /users, /backups, and /licenses", () => {
+test("Blueprint sync check: firebase-blueprint.json paths match /users, /backups, /licenses, and /device_grants", () => {
   assert.ok(blueprint.firestore["/users/{userId}"]);
   assert.ok(blueprint.firestore["/users/{userId}/backups/{backupId}"]);
   assert.ok(blueprint.firestore["/licenses/{licenseId}"]);
+  assert.ok(blueprint.firestore["/device_grants/{deviceId}"]);
   assert.ok(blueprint.entities.UserVaultProfile);
   assert.ok(blueprint.entities.UserVaultBackup);
   assert.ok(blueprint.entities.LicenseGrant);
+  assert.ok(blueprint.entities.DeviceGrant);
+});
+
+test("Zero-PII /device_grants/{deviceId}: allows exact 13-char Device ID get, forbids listing/writes except isAdmin()", () => {
+  assert.match(rulesText, /match\s+\/device_grants\/\{deviceId\}[\s\S]*allow\s+get:\s*if\s+isValidDeviceCode\(deviceId\);/);
+  assert.match(rulesText, /match\s+\/device_grants\/\{deviceId\}[\s\S]*allow\s+list:\s*if\s+isAdmin\(\);/);
+  assert.match(rulesText, /match\s+\/device_grants\/\{deviceId\}[\s\S]*allow\s+create:\s*if\s+isValidDeviceCode\(deviceId\)[\s\S]*isAdmin\(\)/);
+  assert.match(rulesText, /match\s+\/device_grants\/\{deviceId\}[\s\S]*allow\s+update:\s*if\s+isValidDeviceCode\(deviceId\)[\s\S]*isAdmin\(\)/);
+  const fnBlock = rulesText.slice(
+    rulesText.indexOf("function isValidDeviceGrantDoc"),
+    rulesText.indexOf("// 4. Master Collection")
+  );
+  assert.ok(fnBlock.length > 0 && !fnBlock.includes("lenderEmail"), "DeviceGrant must contain ZERO PII");
 });

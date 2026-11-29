@@ -21,6 +21,7 @@ import {
   Edit3,
 } from "lucide-react";
 import { BorrowerPassbookModal } from "./BorrowerPassbookModal";
+import { BorrowerCalendarModal } from "./BorrowerCalendarModal";
 import { compressBorrowerPhoto } from "../utils/imageUtils";
 import {
   Borrower,
@@ -54,6 +55,7 @@ import {
   buildLoanCompletedWeeksSummary,
   calculateInstallmentDueFromTotal,
   computeImpliedInterestPct,
+  getBorrowerSkippedCount,
   getFrequencyLabel,
   getFrequencyShortPrefix,
   isBorrowerClosed,
@@ -96,6 +98,10 @@ export const BorrowersTab: React.FC<BorrowersTabProps> = ({
   const [selectedBorrower, setSelectedBorrower] = useState<{
     borrower: Borrower;
     villageId: string;
+    villageName: string;
+  } | null>(null);
+  const [calendarBorrower, setCalendarBorrower] = useState<{
+    borrower: Borrower;
     villageName: string;
   } | null>(null);
 
@@ -196,7 +202,7 @@ export const BorrowersTab: React.FC<BorrowersTabProps> = ({
     if (!matchesSearch) return false;
 
     const closed = isBorrowerClosed(borrower);
-    const hasSkips = (borrower.history || []).some((h) => h.status === "skip");
+    const hasSkips = getBorrowerSkippedCount(borrower) > 0;
 
     if (filter === "active") return !closed;
     if (filter === "completed") return closed;
@@ -667,7 +673,7 @@ export const BorrowersTab: React.FC<BorrowersTabProps> = ({
                             </div>
                           </button>
 
-                          <div className="flex items-center gap-1.5 shrink-0">
+                          <div className="flex items-center gap-1 shrink-0">
                             <button
                               type="button"
                               onClick={() => openBorrowerModal(b, villageId, villageName, "profile")}
@@ -675,14 +681,23 @@ export const BorrowersTab: React.FC<BorrowersTabProps> = ({
                               className="px-2 py-1 rounded-lg bg-blue-50 dark:bg-blue-950/60 border border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-300 text-[10px] font-extrabold flex items-center gap-1 cursor-pointer hover:bg-blue-100"
                             >
                               <User className="w-3 h-3" />
-                              <span>{lang === "te" ? "ప్రొఫైల్" : "Profile"}</span>
+                              <span className="hidden sm:inline">{lang === "te" ? "ప్రొఫైల్" : "Profile"}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setCalendarBorrower({ borrower: b, villageName })}
+                              title={lang === "te" ? `${b.name} వారాల క్యాలెండర్` : `${b.name} Schedule Calendar`}
+                              aria-label={`Calendar for ${b.name}`}
+                              className="w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-blue-50 dark:bg-blue-950/60 border border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-300 flex items-center justify-center hover:bg-blue-100 cursor-pointer shrink-0"
+                            >
+                              <Calendar className="w-3.5 h-3.5" />
                             </button>
                             {telHref && (
                               <a
                                 href={telHref}
                                 aria-label={`Call ${b.name}`}
                                 title={`${t.callNow} ${b.name}`}
-                                className="w-8 h-8 rounded-full bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-400 flex items-center justify-center hover:bg-emerald-100"
+                                className="w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-400 flex items-center justify-center hover:bg-emerald-100 shrink-0"
                               >
                                 <Phone className="w-3.5 h-3.5" />
                               </a>
@@ -702,9 +717,31 @@ export const BorrowersTab: React.FC<BorrowersTabProps> = ({
                                     : "✓ Completed"}
                                 </span>
                               ) : (
-                                <span className="px-2 py-0.5 rounded-full neu-inset text-blue-900 dark:text-blue-300 text-[10px] font-bold tabular-nums">
-                                  {prefix} {b.weeksPaid}/{b.durationWeeks || 12}
-                                </span>
+                                (() => {
+                                  const skippedCount = getBorrowerSkippedCount(b);
+                                  return (
+                                    <div className="flex flex-col items-center leading-none">
+                                      <span
+                                        data-testid={`borrowers-skip-count-${b.id}`}
+                                        className={`text-[9px] font-black tabular-nums mb-0.5 ${
+                                          skippedCount > 0
+                                            ? "text-rose-600 dark:text-rose-400"
+                                            : "text-slate-500 dark:text-slate-400"
+                                        }`}
+                                        title={
+                                          lang === "te"
+                                            ? `దాటవేసిన వారాలు: ${skippedCount}`
+                                            : `Skipped weeks: ${skippedCount}`
+                                        }
+                                      >
+                                        {skippedCount}
+                                      </span>
+                                      <span className="px-2 py-0.5 rounded-full neu-inset text-blue-900 dark:text-blue-300 text-[10px] font-bold tabular-nums">
+                                        {prefix} {b.weeksPaid}/{b.durationWeeks || 12}
+                                      </span>
+                                    </div>
+                                  );
+                                })()
                               )}
                               <ChevronRight className="w-4 h-4 text-slate-400" />
                             </button>
@@ -802,11 +839,25 @@ export const BorrowersTab: React.FC<BorrowersTabProps> = ({
               </div>
 
               <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setCalendarBorrower({
+                      borrower: selectedBorrower.borrower,
+                      villageName: selectedBorrower.villageName,
+                    })
+                  }
+                  aria-label={`Calendar for ${selectedBorrower.borrower.name}`}
+                  className="w-9 h-9 rounded-full bg-blue-50 dark:bg-blue-950/60 border border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-300 flex items-center justify-center shadow-xs hover:bg-blue-100 cursor-pointer"
+                  title={lang === "te" ? "వారాల క్యాలెండర్" : "Schedule Calendar"}
+                >
+                  <Calendar className="w-4 h-4" />
+                </button>
                 {getTelHref(selectedBorrower.borrower.phone) && (
                   <a
                     href={getTelHref(selectedBorrower.borrower.phone)!}
                     aria-label={`Call ${selectedBorrower.borrower.name}`}
-                    className="w-10 h-10 rounded-full bg-emerald-600 text-white flex items-center justify-center shadow-xs hover:bg-emerald-700"
+                    className="w-9 h-9 rounded-full bg-emerald-600 text-white flex items-center justify-center shadow-xs hover:bg-emerald-700"
                     title={t.callNow}
                   >
                     <Phone className="w-4 h-4" />
@@ -815,11 +866,11 @@ export const BorrowersTab: React.FC<BorrowersTabProps> = ({
                 {waRules.masterEnabled && selectedBorrower.borrower.phone && selectedBorrower.borrower.hasWhatsApp !== false && (
                   <button
                     onClick={() => handleSendWarning(selectedBorrower.borrower)}
-                    className="w-10 h-10 rounded-full neu-circle-btn text-emerald-600 dark:text-emerald-400 flex items-center justify-center cursor-pointer"
+                    className="w-9 h-9 rounded-full neu-circle-btn text-emerald-600 dark:text-emerald-400 flex items-center justify-center cursor-pointer"
                     aria-label="Send WhatsApp overdue warning"
                     title="WhatsApp Warning"
                   >
-                    <MessageCircle className="w-5 h-5" />
+                    <MessageCircle className="w-4 h-4" />
                   </button>
                 )}
               </div>
@@ -1032,15 +1083,28 @@ export const BorrowersTab: React.FC<BorrowersTabProps> = ({
                         {formatDateIN(weeksSummary.startDate, lang)}
                       </span>
                     </div>
-                    <span className="px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 text-[10px] font-black tabular-nums">
-                      {isBorrowerClosed(selectedBorrower.borrower)
-                        ? lang === "te"
-                          ? "✓ రుణం పూర్తయింది"
-                          : "✓ Loan Completed"
-                        : `${weeksSummary.completedPeriods}/${weeksSummary.totalPeriods} ${
-                            lang === "te" ? "పూర్తి" : "Done"
-                          }`}
-                    </span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-black tabular-nums ${
+                          weeksSummary.skippedCount > 0
+                            ? "bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300"
+                            : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300"
+                        }`}
+                      >
+                        {lang === "te"
+                          ? `దాటవేత: ${weeksSummary.skippedCount}`
+                          : `Skipped: ${weeksSummary.skippedCount}`}
+                      </span>
+                      <span className="px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 text-[10px] font-black tabular-nums">
+                        {isBorrowerClosed(selectedBorrower.borrower)
+                          ? lang === "te"
+                            ? "✓ రుణం పూర్తయింది"
+                            : "✓ Loan Completed"
+                          : `${weeksSummary.completedPeriods}/${weeksSummary.totalPeriods} ${
+                              lang === "te" ? "పూర్తి" : "Done"
+                            }`}
+                      </span>
+                    </div>
                   </div>
 
                   <div className="grid grid-cols-3 sm:grid-cols-4 gap-1.5 max-h-44 overflow-y-auto pr-0.5">
@@ -1902,6 +1966,16 @@ export const BorrowersTab: React.FC<BorrowersTabProps> = ({
         lang={lang}
         onClose={() => setPassbookModal(false)}
         showToast={showToast}
+      />
+    )}
+
+    {/* Borrower Schedule Calendar Modal */}
+    {calendarBorrower && (
+      <BorrowerCalendarModal
+        borrower={calendarBorrower.borrower}
+        villageName={calendarBorrower.villageName}
+        lang={lang}
+        onClose={() => setCalendarBorrower(null)}
       />
     )}
     </>

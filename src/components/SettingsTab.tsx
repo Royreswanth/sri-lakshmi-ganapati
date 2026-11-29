@@ -1388,13 +1388,13 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                 </div>
                 <div>
                   <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
-                    Lender Google Email (Optional Cloud Sync)
+                    Lender Google Email (Optional — Device Code works without it)
                   </label>
                   <input
                     type="email"
                     value={adminLenderEmail}
                     onChange={(e) => setAdminLenderEmail(e.target.value)}
-                    placeholder="lender@gmail.com"
+                    placeholder="lender@gmail.com (optional)"
                     className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white text-xs"
                   />
                 </div>
@@ -1410,8 +1410,8 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                   <KeyRound className="w-4 h-4" />
                   <span>
                     {adminSavingLicense
-                      ? "Saving Cloud License..."
-                      : "Generate Key & Save to Cloud"}
+                      ? "Approving Device..."
+                      : "Approve Device & Generate Key"}
                   </span>
                 </button>
                 <button

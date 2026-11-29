@@ -28,6 +28,9 @@ import {
   calculateLineCashStatus,
   buildLoanCompletedWeeksSummary,
   buildRecordBookReport,
+  countElapsedInstallmentPeriods,
+  computePreAppSkippedDefault,
+  getBorrowerSkippedCount,
 } from './financeUtils.ts';
 import type { Borrower, CollectionEntry } from '../types.ts';
 
@@ -833,6 +836,83 @@ test('resolveLoanTermsByMode calculates loan terms accurately for all 3 loan ent
   assert.equal(m3Override.loanAmt, 12600);
   assert.equal(m3Override.interestPct, 0);
 });
+
+test('countElapsedInstallmentPeriods & computePreAppSkippedDefault handle next-week collection start and 4-week-ago ongoing loans', () => {
+  // Loan given today -> collection starts next week -> 0 elapsed, 0 skipped
+  assert.equal(countElapsedInstallmentPeriods('2026-11-29', '2026-11-29', 'weekly'), 0);
+  assert.equal(countElapsedInstallmentPeriods('2026-11-25', '2026-11-29', 'weekly'), 0);
+  assert.equal(computePreAppSkippedDefault('2026-11-29', '2026-11-29', 'weekly', 0), 0);
+
+  // Loan started 4 weeks ago (2026-11-01 -> due Nov 8, Nov 15, Nov 22, Nov 29 = 4 elapsed weeks)
+  // Borrower paid only 2 weeks -> 2 weeks skipped!
+  assert.equal(countElapsedInstallmentPeriods('2026-11-01', '2026-11-29', 'weekly'), 4);
+  assert.equal(computePreAppSkippedDefault('2026-11-01', '2026-11-29', 'weekly', 2), 2);
+  assert.equal(computePreAppSkippedDefault('2026-11-01', '2026-11-29', 'weekly', 4), 0);
+  assert.equal(computePreAppSkippedDefault('2026-11-01', '2026-11-29', 'weekly', 6), 0);
+});
+
+test('ongoing loans support pre-app extra/short adjustments, preAppSkipped in duration/calendar, and preserve paid total when later skipped', () => {
+  const ongoingWithExtra: Borrower = {
+    id: 'b_ex',
+    seqNo: '10',
+    name: 'Raju',
+    loanAmt: 10000,
+    durationWeeks: 14, // 12 base + 2 preAppSkipped
+    repaymentFreq: 'weekly',
+    interestPct: 20,
+    weeklyDue: 1000,
+    totalReturn: 12000,
+    weeksPaid: 2,
+    startDate: '2026-11-01',
+    isOngoing: true,
+    preAppSkipped: 2,
+    preAppExtraAmt: 500,
+    preAppShortAmt: 0,
+    history: [],
+  };
+
+  assert.equal(getBorrowerSkippedCount(ongoingWithExtra), 2);
+  assert.equal(calculateTotalPaid(ongoingWithExtra), 2500);
+  assert.equal(calculateRemainingBalance(ongoingWithExtra), 9500);
+  assert.equal(calculateTotalShortfall(ongoingWithExtra), 0);
+
+  const summary = buildLoanCompletedWeeksSummary(ongoingWithExtra, '2026-11-29');
+  assert.equal(summary.skippedCount, 2);
+  assert.equal(summary.completedPeriods, 2);
+  assert.equal(summary.remainingPeriods, 10);
+  assert.equal(summary.totalPeriods, 14);
+  assert.equal(summary.items.length, 14);
+  assert.equal(summary.items[0].status, 'completed_pre');
+  assert.equal(summary.items[2].status, 'skip');
+  assert.equal(summary.items[3].status, 'skip');
+  assert.equal(summary.items[4].status, 'upcoming');
+
+  // Later recording an in-app skip MUST increment skipped count & duration without reducing preAppPaid!
+  const afterSkip = applyCollectionEntriesIdempotently(
+    [ongoingWithExtra],
+    { b_ex: { borrowerId: 'b_ex', status: 'skip', amtPaid: 0 } },
+    '2026-12-06'
+  )[0];
+  assert.equal(getBorrowerSkippedCount(afterSkip), 3);
+  assert.equal(afterSkip.durationWeeks, 15);
+  assert.equal(calculateTotalPaid(afterSkip), 2500);
+  assert.equal(calculateRemainingBalance(afterSkip), 9500);
+
+  // Ongoing borrower with pre-app short payment
+  const ongoingWithShort: Borrower = {
+    ...ongoingWithExtra,
+    id: 'b_sh',
+    preAppSkipped: 0,
+    durationWeeks: 12,
+    preAppExtraAmt: 0,
+    preAppShortAmt: 300,
+  };
+  assert.equal(getBorrowerSkippedCount(ongoingWithShort), 0);
+  assert.equal(calculateTotalPaid(ongoingWithShort), 1700);
+  assert.equal(calculateRemainingBalance(ongoingWithShort), 10300);
+  assert.equal(calculateTotalShortfall(ongoingWithShort), 300);
+});
+
 
 
 

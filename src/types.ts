@@ -58,6 +58,9 @@ export interface Borrower {
   weeksPaid: number;
   startDate: string;
   isOngoing?: boolean;
+  preAppSkipped?: number; // installments skipped before entering ongoing loan
+  preAppExtraAmt?: number; // extra ₹ already paid before entering ongoing loan
+  preAppShortAmt?: number; // short ₹ underpaid before entering ongoing loan
   settledAt?: string; // YYYY-MM-DD if closed early
   settlementDiscount?: number;
   loanCycle?: number; // starts at 1
@@ -200,7 +203,12 @@ export interface BusinessProfile {
   subscriptionStatus?: SubscriptionStatusType;
   subscriptionExpiresAt?: string; // YYYY-MM-DD
   activatedAt?: string; // ISO timestamp
-  activatedBy?: "activation_key" | "cloud_license" | "legacy_family" | "owner_admin";
+  activatedBy?:
+    | "activation_key"
+    | "cloud_license"
+    | "device_grant"
+    | "legacy_family"
+    | "owner_admin";
   deviceId?: string;
   trialEndsAt: string;
   licenseKey?: string;
@@ -221,6 +229,15 @@ export interface CloudLicenseRecord {
   status: "active" | "revoked";
   expiresAt: string; // YYYY-MM-DD
   activationKey: string;
+  grantedBy: string;
+}
+
+export interface DeviceGrantRecord {
+  deviceId: string;
+  businessName: string;
+  plan: "half_yearly" | "yearly" | "custom_app" | "lifetime_free";
+  status: "active" | "revoked";
+  expiresAt: string; // YYYY-MM-DD
   grantedBy: string;
 }
 
