@@ -1,12 +1,10 @@
 import React, { useState, useRef, useEffect } from "react";
 import {
-  Shield,
   Lock,
   Download,
   Share2,
   Upload,
   Globe,
-  Building2,
   Plus,
   Trash2,
   CheckCircle2,
@@ -24,12 +22,6 @@ import {
   Clock,
   Database,
   MessageCircle,
-  MessageSquare,
-  PhoneOff,
-  Phone,
-  Bell,
-  BellOff,
-  Filter,
   LogOut,
   ShieldCheck,
   KeyRound,
@@ -39,6 +31,7 @@ import {
   BookOpen,
   Calendar,
   Calculator,
+  ChevronDown,
 } from "lucide-react";
 import {
   Village,
@@ -52,13 +45,13 @@ import {
   CloudLicenseRecord,
   LoanEntryMode,
 } from "../types";
-import { translations } from "../translations";
 import { ALL_DAYS_MON_FIRST, translateDayName } from "../utils/dateUtils";
 import {
   generateBackupPayload,
   downloadBackupFile,
   shareBackupFile,
   restoreBackupPayload,
+  sanitizeOwnerName,
 } from "../utils/storage";
 import {
   getWhatsAppRules,
@@ -78,7 +71,7 @@ import {
   normalizeDeviceId,
   verifyActivationKey,
 } from "../utils/licenseUtils";
-import { BusinessEmblem } from "./BusinessEmblem";
+import { BusinessEmblem, EMBLEM_CATALOG } from "./BusinessEmblem";
 import { isNativeAndroidApk } from "../utils/platformUtils";
 import {
   uploadCloudBackup,
@@ -159,6 +152,10 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       setActiveSection(requestedSection.section);
     }
   }, [requestedSection]);
+
+  useEffect(() => {
+    window.scrollTo(0, 0);
+  }, [activeSection]);
   const [showClearModal, setShowClearModal] = useState(false);
   const [resetProfileToo, setResetProfileToo] = useState(false);
 
@@ -190,23 +187,67 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   // Business Profile Form
   const [bizName, setBizName] = useState(profile.businessName);
   const [tagline, setTagline] = useState(profile.tagline);
-  const [ownerName, setOwnerName] = useState(profile.ownerName || "");
+  const [ownerName, setOwnerName] = useState(() => sanitizeOwnerName(profile.ownerName));
   const [phone, setPhone] = useState(profile.phone || "");
-  const [selectedEmblem, setSelectedEmblem] = useState<EmblemType>(profile.emblem || "ganesha");
+  const [selectedEmblem, setSelectedEmblem] = useState<EmblemType>(profile.emblem || "linebook");
   const [brandColor, setBrandColor] = useState(profile.brandColor || "#D97706");
+  const [emblemMenuOpen, setEmblemMenuOpen] = useState(false);
+  const emblemDropdownRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (activeSection === "profile") {
+      setBizName(profile.businessName);
+      setTagline(profile.tagline);
+      setOwnerName(sanitizeOwnerName(profile.ownerName));
+      setPhone(profile.phone || "");
+      setSelectedEmblem(profile.emblem || "linebook");
+      setBrandColor(profile.brandColor || "#D97706");
+      setEmblemMenuOpen(false);
+    }
+  }, [activeSection, profile]);
+
+  useEffect(() => {
+    if (!emblemMenuOpen) return;
+    const handleOutside = (ev: MouseEvent) => {
+      if (
+        emblemDropdownRef.current &&
+        !emblemDropdownRef.current.contains(ev.target as Node)
+      ) {
+        setEmblemMenuOpen(false);
+      }
+    };
+    const handleEsc = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") setEmblemMenuOpen(false);
+    };
+    document.addEventListener("mousedown", handleOutside);
+    document.addEventListener("keydown", handleEsc);
+    return () => {
+      document.removeEventListener("mousedown", handleOutside);
+      document.removeEventListener("keydown", handleEsc);
+    };
+  }, [emblemMenuOpen]);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const t = translations[lang];
 
-  const emblemsList: { id: EmblemType; nameEn: string; nameTe: string }[] = [
-    { id: "ganesha", nameEn: "Lord Ganesha", nameTe: "శ్రీ వినాయకుడు" },
-    { id: "lakshmi", nameEn: "Goddess Lakshmi", nameTe: "శ్రీ మహాలక్ష్మి" },
-    { id: "venkateswara", nameEn: "Lord Venkateswara", nameTe: "శ్రీ బాలాజీ (నామం)" },
-    { id: "shiva", nameEn: "Lord Shiva", nameTe: "శివుడు (త్రిశూలం)" },
-    { id: "cross", nameEn: "Christian Cross", nameTe: "పవిత్ర సిలువ" },
-    { id: "crescent", nameEn: "Crescent & Star", nameTe: "చంద్రవంక & తార" },
-    { id: "crown", nameEn: "Royal Crown", nameTe: "రాజ కిరీటం" },
-    { id: "tree", nameEn: "Wealth Tree", nameTe: "కల్పవృక్షం" },
+  const selectedEmblemMeta =
+    EMBLEM_CATALOG.find((item) => item.id === selectedEmblem) || EMBLEM_CATALOG[0];
+
+  const emblemGroups: Array<{
+    key: "default" | "religious" | "wealth";
+    titleEn: string;
+    titleTe: string;
+  }> = [
+    { key: "default", titleEn: "App Default", titleTe: "యాప్ డిఫాల్ట్" },
+    {
+      key: "religious",
+      titleEn: "Religious & Sacred Symbols",
+      titleTe: "ఆధ్యాత్మిక ప్రతీకలు (Hindu · Christian · Islam)",
+    },
+    {
+      key: "wealth",
+      titleEn: "Wealth, Money & Business",
+      titleTe: "ధన, నగదు & వ్యాపార ప్రతీకలు",
+    },
   ];
 
   const brandColors = [
@@ -848,7 +889,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
           >
             <div className="flex items-center gap-3 min-w-0">
               <div className="w-10 h-10 rounded-xl bg-amber-50 dark:bg-amber-900/30 flex items-center justify-center p-1.5 shrink-0">
-                <BusinessEmblem emblem={profile.emblem || "ganesha"} size={26} color={profile.brandColor || "#D97706"} />
+                <BusinessEmblem emblem={profile.emblem || "linebook"} size={26} color={profile.brandColor || "#D97706"} />
               </div>
               <div className="min-w-0">
                 <h4
@@ -1446,9 +1487,13 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                     <button
                       type="button"
                       onClick={async () => {
-                        await navigator.clipboard.writeText(adminGeneratedKey.key);
-                        setCopiedGeneratedKey(true);
-                        setTimeout(() => setCopiedGeneratedKey(false), 1800);
+                        try {
+                          await navigator.clipboard.writeText(adminGeneratedKey.key);
+                          setCopiedGeneratedKey(true);
+                          setTimeout(() => setCopiedGeneratedKey(false), 1800);
+                        } catch {
+                          showToast(adminGeneratedKey.key, "info");
+                        }
                       }}
                       className="flex-1 py-2 rounded-xl bg-slate-900 text-white font-bold text-xs flex items-center justify-center gap-1 cursor-pointer"
                     >
@@ -1520,8 +1565,12 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                           <button
                             type="button"
                             onClick={async () => {
-                              await navigator.clipboard.writeText(lic.activationKey);
-                              showToast("Key copied ✓", "info");
+                              try {
+                                await navigator.clipboard.writeText(lic.activationKey);
+                                showToast("Key copied ✓", "info");
+                              } catch {
+                                showToast(lic.activationKey, "info");
+                              }
                             }}
                             className="p-2 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 cursor-pointer"
                             title="Copy Activation Key"
@@ -2717,38 +2766,96 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
               </p>
             </div>
 
-            {/* 1. Religious / Cultural Emblem Selection */}
-            <div>
+            {/* 1. Categorized Emblem / Symbol Dropdown Selector */}
+            <div ref={emblemDropdownRef} className="relative">
               <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block mb-2 uppercase tracking-wide">
                 {lang === "te" ? "లోగో / ప్రతీక ఎంచుకోండి *" : "Select Emblem / Symbol *"}
               </label>
 
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                {emblemsList.map((item) => {
-                  const isSelected = selectedEmblem === item.id;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => setSelectedEmblem(item.id)}
-                      className={`p-3 rounded-2xl border text-center flex flex-col items-center justify-center gap-1.5 transition-all cursor-pointer ${
-                        isSelected
-                          ? "bg-amber-500/15 border-amber-500 shadow-sm scale-102"
-                          : "bg-slate-50 dark:bg-slate-800/60 border-slate-200 dark:border-slate-700/80 hover:border-slate-400"
-                      }`}
-                    >
-                      <BusinessEmblem
-                        emblem={item.id}
-                        size={32}
-                        color={isSelected ? brandColor : "#64748B"}
-                      />
-                      <span className="text-[11px] font-bold text-slate-800 dark:text-slate-200 line-clamp-1">
-                        {lang === "te" ? item.nameTe : item.nameEn}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
+              <button
+                type="button"
+                aria-haspopup="listbox"
+                aria-expanded={emblemMenuOpen}
+                aria-label={lang === "te" ? "లోగో / ప్రతీక ఎంచుకోండి" : "Select Emblem / Symbol"}
+                onClick={() => setEmblemMenuOpen((prev) => !prev)}
+                className="w-full min-h-[54px] px-3.5 py-2.5 rounded-2xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/90 hover:border-blue-500 flex items-center justify-between gap-3 transition-all cursor-pointer text-left"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-10 h-10 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 flex items-center justify-center shrink-0 shadow-xs">
+                    <BusinessEmblem emblem={selectedEmblem} size={28} color={brandColor} />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-sm font-black text-slate-900 dark:text-white truncate">
+                      {lang === "te" ? selectedEmblemMeta.nameTe : selectedEmblemMeta.nameEn}
+                    </div>
+                    <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 truncate">
+                      {lang === "te"
+                        ? selectedEmblemMeta.categoryLabelTe
+                        : selectedEmblemMeta.categoryLabelEn}
+                    </div>
+                  </div>
+                </div>
+                <ChevronDown
+                  className={`w-4 h-4 text-slate-500 shrink-0 transition-transform duration-200 ${
+                    emblemMenuOpen ? "rotate-180 text-blue-600" : ""
+                  }`}
+                />
+              </button>
+
+              {emblemMenuOpen && (
+                <div
+                  role="listbox"
+                  aria-label="Emblem Options"
+                  className="mt-2 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0F172A] shadow-xl max-h-80 overflow-y-auto p-2 space-y-2 z-30 modal-enter"
+                >
+                  {emblemGroups.map((group) => {
+                    const items = EMBLEM_CATALOG.filter((i) => i.category === group.key);
+                    return (
+                      <div key={group.key} className="space-y-1">
+                        <div className="px-2.5 pt-1.5 pb-1 text-[10px] font-black uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                          {lang === "te" ? group.titleTe : group.titleEn}
+                        </div>
+                        {items.map((item) => {
+                          const isSelected = selectedEmblem === item.id;
+                          return (
+                            <button
+                              key={item.id}
+                              type="button"
+                              role="option"
+                              aria-selected={isSelected}
+                              onClick={() => {
+                                setSelectedEmblem(item.id);
+                                setEmblemMenuOpen(false);
+                              }}
+                              className={`w-full px-2.5 py-2 rounded-xl flex items-center justify-between gap-2.5 text-left transition-colors cursor-pointer ${
+                                isSelected
+                                  ? "bg-amber-50 dark:bg-amber-950/40 border border-amber-400/70 text-slate-900 dark:text-white"
+                                  : "hover:bg-slate-100 dark:hover:bg-slate-800/80 text-slate-800 dark:text-slate-200 border border-transparent"
+                              }`}
+                            >
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                <div className="w-9 h-9 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 flex items-center justify-center shrink-0">
+                                  <BusinessEmblem
+                                    emblem={item.id}
+                                    size={24}
+                                    color={isSelected ? brandColor : "#475569"}
+                                  />
+                                </div>
+                                <span className="text-xs sm:text-sm font-bold truncate">
+                                  {lang === "te" ? item.nameTe : item.nameEn}
+                                </span>
+                              </div>
+                              {isSelected && (
+                                <Check className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
 
             {/* 2. Brand Color Selection */}
@@ -2826,14 +2933,18 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
             </div>
 
             <div>
-              <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block mb-1 uppercase tracking-wide">
-                {lang === "te" ? "యజమాని / మేనేజర్ పేరు" : "Owner / Manager Name"}
+              <label
+                htmlFor="settings-owner-name-input"
+                className="text-xs font-bold text-slate-700 dark:text-slate-300 block mb-1 uppercase tracking-wide"
+              >
+                {lang === "te" ? "యజమాని / భాగస్వామి పేరు" : "Owner / Partner Name"}
               </label>
               <input
+                id="settings-owner-name-input"
                 type="text"
                 value={ownerName}
                 onChange={(e) => setOwnerName(e.target.value)}
-                placeholder={lang === "te" ? "మీ పేరు" : "Your name"}
+                placeholder={lang === "te" ? "మీ పేరు టైప్ చేయండి" : "Enter owner or partner name"}
                 className="w-full px-4 py-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 text-sm outline-none focus:border-blue-500"
               />
             </div>

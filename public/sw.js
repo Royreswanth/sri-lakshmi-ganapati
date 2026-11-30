@@ -1,5 +1,5 @@
-// Sri Lakshmi Ganapati - Village Finance Offline Service Worker
-const CACHE_NAME = 'slg-pwa-v2';
+// LineBook Pro - Village Finance Offline Service Worker
+const CACHE_NAME = 'slg-pwa-v3';
 const PRECACHE_ASSETS = [
   '/',
   '/index.html',

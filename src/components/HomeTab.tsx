@@ -22,7 +22,12 @@ import {
   Circle,
   Sparkles,
   X,
+  Home,
+  MapPin,
+  TrendingUp,
+  UserCheck,
 } from "lucide-react";
+import { sanitizeOwnerName } from "../utils/storage";
 import {
   Borrower,
   Village,
@@ -48,7 +53,6 @@ import {
 import {
   calculateOutstandingInField,
   calculateLineCashStatus,
-  calculateNetProfit,
   calculateTotalShortfall,
   isBorrowerClosed,
 } from "../utils/financeUtils";
@@ -125,6 +129,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({
   const dayOfWeek = getDayName(todayStr, "en");
 
   const allBorrowers = Object.values(data.borrowers).flat();
+  const cleanOwnerName = sanitizeOwnerName(profile.ownerName);
   const onboarding = useMemo(
     () =>
       computeOnboardingProgress({
@@ -151,11 +156,6 @@ export const HomeTab: React.FC<HomeTabProps> = ({
     } catch {}
   };
   const totalLent = allBorrowers.reduce((s, b) => s + (b.loanAmt || 0), 0);
-  const totalReturn = allBorrowers.reduce(
-    (s, b) => s + (b.totalReturn || b.weeklyDue * (b.durationWeeks || 12)),
-    0
-  );
-  const totalInterest = totalReturn - totalLent;
 
   // Real Outstanding Balance still owed by borrowers in the field (Fix D8)
   const outstandingInField = calculateOutstandingInField(allBorrowers);
@@ -172,12 +172,9 @@ export const HomeTab: React.FC<HomeTabProps> = ({
     personalLog,
     todayStr,
   });
-  const totalPersonal = lineCashStatus.totalTakenCash;
   const totalExpenses = expenses.reduce((s, e) => s + (e.amt || 0), 0);
-  const netProfit = calculateNetProfit(totalCollected, totalExpenses, totalPersonal);
 
   const activeCount = allBorrowers.filter((b) => !isBorrowerClosed(b)).length;
-  const completedCount = allBorrowers.filter((b) => isBorrowerClosed(b)).length;
 
   // Total Unpaid Short Amount across active borrowers (Fix D3)
   const totalShortAmount = allBorrowers.reduce(
@@ -298,7 +295,6 @@ export const HomeTab: React.FC<HomeTabProps> = ({
                     const isPaid = entry.status === "paid";
                     const isSkip = entry.status === "skip";
                     const isShort = entry.status === "short";
-                    const isExtra = entry.status === "extra";
 
                     return (
                       <div
@@ -339,6 +335,35 @@ export const HomeTab: React.FC<HomeTabProps> = ({
       {/* In-App PWA Install Banner */}
       <PWAInstallBanner lang={lang} />
 
+      {/* Welcome Lender Greeting Strip right above Outstanding Balance */}
+      <div className="flex items-center justify-between gap-2 px-1">
+        <div className="min-w-0">
+          <h2 className="font-serif text-lg sm:text-xl font-bold text-slate-900 dark:text-white tracking-tight truncate">
+            {cleanOwnerName
+              ? lang === "te"
+                ? `స్వాగతం, ${cleanOwnerName}`
+                : `Welcome, ${cleanOwnerName}`
+              : lang === "te"
+              ? "స్వాగతం"
+              : "Welcome, Lender"}
+          </h2>
+          <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 mt-0.5">
+            {formatDateIN(todayStr, lang)} · {getDayName(todayStr, lang)}
+          </p>
+        </div>
+
+        {!cleanOwnerName && (
+          <button
+            type="button"
+            onClick={() => onNavigateTab("settings", "profile")}
+            className="shrink-0 min-h-[36px] px-3 py-1.5 rounded-xl bg-white dark:bg-[#131B2E] border border-slate-200 dark:border-slate-700 text-blue-700 dark:text-blue-400 text-[11px] font-extrabold flex items-center gap-1.5 shadow-xs hover:border-blue-400 transition-colors cursor-pointer"
+          >
+            <UserCheck className="w-3.5 h-3.5" />
+            <span>{lang === "te" ? "పేరు చేర్చండి" : "Add Name"}</span>
+          </button>
+        )}
+      </div>
+
       {/* 1. UPGRADED TOTAL BALANCE CARD - Luxurious Jewel Surface */}
       <div className="rounded-3xl p-5 sm:p-6 relative overflow-hidden bg-gradient-to-br from-[#0B1728] via-[#102A45] to-[#0A121E] text-white shadow-xl shadow-slate-900/30 border border-slate-700/60 border-t-2 border-t-amber-400">
         {/* Subtle decorative background watermarks */}
@@ -347,7 +372,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({
 
         <div className="flex items-center justify-between relative z-10">
           <div className="flex items-center gap-2">
-            <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse" />
+            <TrendingUp className="w-4 h-4 text-amber-400 shrink-0" />
             <span className="text-xs font-bold text-slate-300 uppercase tracking-widest">
               {lang === "te" ? "ఫీల్డులో ఉన్న బకాయి (సర్క్యులేషన్)" : "Outstanding in Field"}
             </span>
@@ -473,7 +498,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({
         onClick={() => setPersonalModal(true)}
         className="w-full min-h-[44px] py-2.5 px-4 rounded-2xl bg-white dark:bg-[#131B2E] border border-dashed border-amber-500/70 dark:border-amber-500/50 text-slate-800 dark:text-slate-100 text-xs font-bold flex items-center justify-center gap-2 hover:bg-amber-50/70 dark:hover:bg-amber-950/30 active:scale-98 transition-all cursor-pointer shadow-xs"
       >
-        <span>🏠</span>
+        <Home className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
         <span>
           {lang === "te"
             ? "నేటి వసూళ్ల నుండి వ్యక్తిగత/ఇంటి ఖర్చు నమోదు చేయండి"
@@ -934,8 +959,8 @@ export const HomeTab: React.FC<HomeTabProps> = ({
         <div className="rounded-2xl p-4 bg-white dark:bg-[#131B2E] border border-amber-300 dark:border-amber-700/50 shadow-sm">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2.5">
-              <div className="w-9 h-9 rounded-full bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-400 flex items-center justify-center font-bold text-sm">
-                📍
+              <div className="w-9 h-9 rounded-full bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-400 flex items-center justify-center shrink-0">
+                <MapPin className="w-4 h-4" />
               </div>
               <div>
                 <h3 className="font-bold text-slate-900 dark:text-slate-100 text-sm">

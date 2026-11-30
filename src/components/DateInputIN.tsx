@@ -3,7 +3,6 @@ import { Calendar, ChevronLeft, ChevronRight, X } from "lucide-react";
 import type { Language } from "../types";
 import {
   DAYS_EN,
-  DAYS_TE,
   MONTHS_EN,
   MONTHS_TE,
   autoFormatDDMMYYYYInput,

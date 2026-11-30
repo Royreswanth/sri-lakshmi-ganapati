@@ -157,7 +157,7 @@ export const SubscriptionPaywall: React.FC<SubscriptionPaywallProps> = ({
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-9 h-9 rounded-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center shrink-0">
               <BusinessEmblem
-                emblem={profile.emblem || "ganesha"}
+                emblem={profile.emblem || "linebook"}
                 size={22}
                 color={profile.brandColor || "#D97706"}
               />

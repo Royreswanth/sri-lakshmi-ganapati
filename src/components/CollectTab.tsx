@@ -1,14 +1,11 @@
 import React, { useState } from "react";
 import {
   CheckCircle2,
-  XCircle,
-  AlertTriangle,
   Plus,
   Share2,
   MessageCircle,
   Trash2,
   Edit2,
-  Coins,
   ChevronRight,
   ArrowLeft,
   Calendar,
@@ -31,7 +28,6 @@ import {
   PaymentMethod,
   Language,
   BusinessProfile,
-  HistoryEntry,
   PaymentStatus,
   DayOfWeek,
   RepaymentFrequency,
@@ -49,8 +45,6 @@ import {
 } from "../utils/dateUtils";
 import {
   applyCollectionEntriesIdempotently,
-  calculateInstallmentDueFromTotal,
-  computeImpliedInterestPct,
   computePreAppSkippedDefault,
   countElapsedInstallmentPeriods,
   getBorrowerSkippedCount,
@@ -60,6 +54,7 @@ import {
   getVillageCollectionAccess,
   isBorrowerClosed,
   resolveLoanTermsByMode,
+  simulateBorrowerDraftEntry,
 } from "../utils/financeUtils";
 import {
   buildWhatsAppReceiptText,
@@ -121,7 +116,6 @@ export const CollectTab: React.FC<CollectTabProps> = ({
   const [extraNote, setExtraNote] = useState("");
 
   const [cashCloseModal, setCashCloseModal] = useState(false);
-  const [personalUseAmt, setPersonalUseAmt] = useState("");
 
   // WhatsApp Receipt & Reminder Modals
   const [receiptModalData, setReceiptModalData] = useState<{
@@ -254,34 +248,34 @@ export const CollectTab: React.FC<CollectTabProps> = ({
     const amt = b.weeklyDue;
     const villageId = selectedVillage.id;
 
-    // Calculate remaining balance after this installment
-    const curRem = calculateRemainingBalance(b);
-    const updatedRem = Math.max(0, curRem - amt);
-
     const rules = getWhatsAppRules();
     const canAuto = canAutoSendReceipt(b, villageId, rules);
 
+    const newEntry: CollectionEntry = {
+      borrowerId: b.id,
+      status: "paid",
+      amtPaid: amt,
+      payMethod: method,
+      receiptSent: canAuto,
+    };
+
+    const sim = simulateBorrowerDraftEntry(b, newEntry, activeCollectionDate);
+
     setEntries((prev) => ({
       ...prev,
-      [b.id]: {
-        borrowerId: b.id,
-        status: "paid",
-        amtPaid: amt,
-        payMethod: method,
-        receiptSent: canAuto,
-      },
+      [b.id]: newEntry,
     }));
 
     if (canAuto) {
       const msg = buildWhatsAppReceiptText({
-        borrower: { ...b, weeksPaid: b.weeksPaid + 1 },
+        borrower: sim.updatedBorrower,
         amtPaid: amt,
         status: "paid",
         dateStr: activeCollectionDate,
         villageName: selectedVillage.name,
         businessName: profile.businessName,
         payMethod: method,
-        remainingBal: updatedRem,
+        remainingBal: sim.remainingBalance,
         lang,
       });
       openWhatsApp(b.phone, msg);
@@ -341,30 +335,49 @@ export const CollectTab: React.FC<CollectTabProps> = ({
   const saveShortPayment = () => {
     if (!shortModalBorrower || !selectedVillage) return;
     const b = shortModalBorrower;
-    const paid = parseInt(shortAmt) || 0;
+    const trimmed = shortAmt.trim();
+    const paid = parseInt(trimmed, 10);
+    if (!trimmed || !Number.isFinite(paid) || paid < 0) {
+      showToast(
+        lang === "te" ? "దయచేసి సరైన మొత్తం నమోదు చేయండి" : "Please enter a valid non-negative amount",
+        "error"
+      );
+      return;
+    }
+    if (paid >= b.weeklyDue) {
+      showToast(
+        lang === "te"
+          ? "ఈ మొత్తం పూర్తి వాయిదా కంటే ఎక్కువ/సమానం — Paid లేదా Extra ఉపయోగించండి"
+          : "Amount meets or exceeds full due — use Paid or Extra",
+        "error"
+      );
+      return;
+    }
+
     const note = shortNote.trim() || "Balance next week";
     const villageId = selectedVillage.id;
-
-    const curRem = calculateRemainingBalance(b);
-    const updatedRem = Math.max(0, curRem - paid);
 
     const rules = getWhatsAppRules();
     const canAuto = canAutoSendReceipt(b, villageId, rules);
 
+    const newEntry: CollectionEntry = {
+      borrowerId: b.id,
+      status: "short",
+      amtPaid: paid,
+      note,
+      receiptSent: canAuto,
+    };
+
+    const sim = simulateBorrowerDraftEntry(b, newEntry, activeCollectionDate);
+
     setEntries((prev) => ({
       ...prev,
-      [b.id]: {
-        borrowerId: b.id,
-        status: "short",
-        amtPaid: paid,
-        note,
-        receiptSent: canAuto,
-      },
+      [b.id]: newEntry,
     }));
 
     if (canAuto) {
       const msg = buildWhatsAppReceiptText({
-        borrower: { ...b, weeksPaid: b.weeksPaid + 1 },
+        borrower: sim.updatedBorrower,
         amtPaid: paid,
         status: "short",
         dateStr: activeCollectionDate,
@@ -372,7 +385,7 @@ export const CollectTab: React.FC<CollectTabProps> = ({
         businessName: profile.businessName,
         payMethod: "cash",
         note,
-        remainingBal: updatedRem,
+        remainingBal: sim.remainingBalance,
         lang,
       });
       openWhatsApp(b.phone, msg);
@@ -405,32 +418,42 @@ export const CollectTab: React.FC<CollectTabProps> = ({
   const saveExtraPayment = () => {
     if (!extraModalBorrower || !selectedVillage) return;
     const b = extraModalBorrower;
-    const extra = parseInt(extraAmt) || 0;
+    const trimmed = extraAmt.trim();
+    const extra = parseInt(trimmed, 10);
+    if (!trimmed || !Number.isFinite(extra) || extra <= 0) {
+      showToast(
+        lang === "te" ? "దయచేసి 0 కంటే ఎక్కువ అదనపు మొత్తం నమోదు చేయండి" : "Please enter an extra amount greater than 0",
+        "error"
+      );
+      return;
+    }
+
     const totalCollectedForB = b.weeklyDue + extra;
     const note = extraNote.trim();
     const villageId = selectedVillage.id;
 
-    const curRem = calculateRemainingBalance(b);
-    const updatedRem = Math.max(0, curRem - totalCollectedForB);
-
     const rules = getWhatsAppRules();
     const canAuto = canAutoSendReceipt(b, villageId, rules);
 
+    const newEntry: CollectionEntry = {
+      borrowerId: b.id,
+      status: "extra",
+      amtPaid: totalCollectedForB,
+      extraAmt: extra,
+      note,
+      receiptSent: canAuto,
+    };
+
+    const sim = simulateBorrowerDraftEntry(b, newEntry, activeCollectionDate);
+
     setEntries((prev) => ({
       ...prev,
-      [b.id]: {
-        borrowerId: b.id,
-        status: "extra",
-        amtPaid: totalCollectedForB,
-        extraAmt: extra,
-        note,
-        receiptSent: canAuto,
-      },
+      [b.id]: newEntry,
     }));
 
     if (canAuto) {
       const msg = buildWhatsAppReceiptText({
-        borrower: { ...b, weeksPaid: b.weeksPaid + 1 },
+        borrower: sim.updatedBorrower,
         amtPaid: totalCollectedForB,
         status: "extra",
         extraAmt: extra,
@@ -439,7 +462,7 @@ export const CollectTab: React.FC<CollectTabProps> = ({
         businessName: profile.businessName,
         payMethod: "cash",
         note,
-        remainingBal: updatedRem,
+        remainingBal: sim.remainingBalance,
         lang,
       });
       openWhatsApp(b.phone, msg);
@@ -527,11 +550,43 @@ export const CollectTab: React.FC<CollectTabProps> = ({
   // Add Borrower Submit (Fix D7: Check seqNo uniqueness in same village)
   const handleAddBorrower = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedVillage || !newBorrowerForm.name) return;
-    if (loanEntryMode === "total_only") {
-      if (!newBorrowerForm.totalPayable) return;
-    } else if (!newBorrowerForm.loanAmt) {
+    if (!selectedVillage || !newBorrowerForm.name.trim()) {
+      showToast(
+        lang === "te" ? "దయచేసి ఖాతాదారుని పేరు నమోదు చేయండి" : "Please enter borrower name",
+        "error"
+      );
       return;
+    }
+
+    const parsedLoanAmt = parseInt(newBorrowerForm.loanAmt, 10);
+    const parsedTotalPayable = parseInt(newBorrowerForm.totalPayable, 10);
+
+    if (loanEntryMode === "total_only") {
+      if (!Number.isFinite(parsedTotalPayable) || parsedTotalPayable <= 0) {
+        showToast(
+          lang === "te" ? "దయచేసి సరైన మొత్తం నమోదు చేయండి" : "Please enter a valid total repayable amount",
+          "error"
+        );
+        return;
+      }
+    } else {
+      if (!Number.isFinite(parsedLoanAmt) || parsedLoanAmt <= 0) {
+        showToast(
+          lang === "te" ? "దయచేసి సరైన లోన్ మొత్తం నమోదు చేయండి" : "Please enter a valid loan amount",
+          "error"
+        );
+        return;
+      }
+      if (
+        loanEntryMode === "principal_total" &&
+        (!Number.isFinite(parsedTotalPayable) || parsedTotalPayable <= 0)
+      ) {
+        showToast(
+          lang === "te" ? "దయచేసి చెల్లించాల్సిన మొత్తం నమోదు చేయండి" : "Please enter a valid total repayable amount",
+          "error"
+        );
+        return;
+      }
     }
 
     const villageId = selectedVillage.id;
@@ -560,9 +615,9 @@ export const CollectTab: React.FC<CollectTabProps> = ({
         : 12;
     const resolvedTerms = resolveLoanTermsByMode({
       mode: loanEntryMode,
-      loanAmtInput: parseInt(newBorrowerForm.loanAmt, 10) || 10000,
+      loanAmtInput: Number.isFinite(parsedLoanAmt) && parsedLoanAmt > 0 ? parsedLoanAmt : 0,
       interestPctInput: parseFloat(newBorrowerForm.interestPct) || 0,
-      totalPayableInput: parseInt(newBorrowerForm.totalPayable, 10) || 0,
+      totalPayableInput: Number.isFinite(parsedTotalPayable) && parsedTotalPayable > 0 ? parsedTotalPayable : 0,
       periods: Math.max(1, parseInt(newBorrowerForm.durationWeeks, 10) || defaultPeriods),
       weeklyOverride: parseInt(newBorrowerForm.weeklyOverride, 10) || 0,
     });
@@ -798,16 +853,18 @@ export const CollectTab: React.FC<CollectTabProps> = ({
     const payMethod = e?.payMethod || "cash";
     const note = e?.note || "";
     const extraAmt = e?.extraAmt || 0;
-    const rem = calculateRemainingBalance(b);
+    const sim = e
+      ? simulateBorrowerDraftEntry(b, e, activeCollectionDate)
+      : null;
 
     setReceiptModalData({
-      borrower: b,
+      borrower: sim ? sim.updatedBorrower : b,
       amtPaid,
       status,
       payMethod,
       note,
       extraAmt,
-      remainingBal: rem,
+      remainingBal: sim ? sim.remainingBalance : calculateRemainingBalance(b),
     });
   };
 
@@ -2947,14 +3004,14 @@ export const CollectTab: React.FC<CollectTabProps> = ({
             const freqPrefix = getFrequencyShortPrefix(b.repaymentFreq);
             const closedAlready = isBorrowerClosed(b);
             const telHref = getTelHref(b.phone);
-            const savedTodayAmt = (b.history || [])
-              .filter((h) => h.date === activeCollectionDate)
-              .reduce((sum, h) => sum + (h.amtPaid || 0), 0);
-            const remWithoutToday = calculateRemainingBalance(b) + savedTodayAmt;
-            const remAfterDraft = entry
-              ? Math.max(0, remWithoutToday - (Number(entry.amtPaid) || 0))
+            const simDraft = entry
+              ? simulateBorrowerDraftEntry(b, entry, activeCollectionDate)
+              : null;
+            const remAfterDraft = simDraft
+              ? simDraft.remainingBalance
               : calculateRemainingBalance(b);
-            const completedWithDraft = Boolean(entry) && remAfterDraft <= 0;
+            const completedWithDraft = Boolean(simDraft?.isCompleted);
+            const displayBorrower = simDraft ? simDraft.updatedBorrower : b;
 
             let cardStyle = "bg-white dark:bg-[#131B2E] border-slate-200 dark:border-slate-800";
             if (status === "paid") cardStyle = "bg-emerald-50/40 dark:bg-emerald-950/20 border-emerald-400/80 dark:border-emerald-700";
@@ -3036,8 +3093,15 @@ export const CollectTab: React.FC<CollectTabProps> = ({
                       </div>
 
                       <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                        {freqPrefix} {Math.min((b.weeksPaid || 0) + 1, b.durationWeeks || 12)}/
-                        {b.durationWeeks || 12} · {lang === "te" ? "వాయిదా:" : "Due:"} {formatCurrency(b.weeklyDue)}
+                        {freqPrefix}{" "}
+                        {Math.min(
+                          simDraft
+                            ? displayBorrower.weeksPaid
+                            : (b.weeksPaid || 0) + 1,
+                          displayBorrower.durationWeeks || 12
+                        )}
+                        /{displayBorrower.durationWeeks || 12} ·{" "}
+                        {lang === "te" ? "వాయిదా:" : "Due:"} {formatCurrency(b.weeklyDue)}
                         {` · ${lang === "te" ? "బాకీ:" : "Bal:"} ${formatCurrency(remAfterDraft)}`}
                         {b.careOf ? ` · ${b.careOf}` : ""}
                       </p>
@@ -3421,6 +3485,7 @@ export const CollectTab: React.FC<CollectTabProps> = ({
         {receiptModalData && (
           <WhatsAppReceiptModal
             borrower={receiptModalData.borrower}
+            villageId={selectedVillage.id}
             villageName={selectedVillage.name}
             amtPaid={receiptModalData.amtPaid}
             status={receiptModalData.status}

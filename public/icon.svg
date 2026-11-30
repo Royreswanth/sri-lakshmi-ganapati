@@ -1,53 +1,78 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
   <defs>
-    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#084D6E" />
-      <stop offset="40%" stop-color="#0E2A47" />
-      <stop offset="100%" stop-color="#060C16" />
-    </linearGradient>
-    <linearGradient id="goldGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+    <radialGradient id="navyBg" cx="50%" cy="38%" r="72%">
+      <stop offset="0%" stop-color="#13294B" />
+      <stop offset="65%" stop-color="#0B1728" />
+      <stop offset="100%" stop-color="#07101C" />
+    </radialGradient>
+    <linearGradient id="goldCover" x1="0%" y1="0%" x2="100%" y2="100%">
       <stop offset="0%" stop-color="#FDE047" />
-      <stop offset="50%" stop-color="#F59E0B" />
+      <stop offset="50%" stop-color="#E5A91A" />
       <stop offset="100%" stop-color="#B45309" />
     </linearGradient>
-    <linearGradient id="shieldGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#1E3A8A" />
-      <stop offset="100%" stop-color="#0F172A" />
+    <linearGradient id="pageLeft" x1="0%" y1="0%" x2="100%" y2="15%">
+      <stop offset="0%" stop-color="#FFFDF7" />
+      <stop offset="78%" stop-color="#FAF3E3" />
+      <stop offset="100%" stop-color="#EADBC0" />
     </linearGradient>
-    <filter id="shadow" x="-10%" y="-10%" width="120%" height="120%">
-      <feDropShadow dx="0" dy="8" stdDeviation="12" flood-color="#000000" flood-opacity="0.5" />
+    <linearGradient id="pageRight" x1="100%" y1="0%" x2="0%" y2="15%">
+      <stop offset="0%" stop-color="#FFFDF7" />
+      <stop offset="78%" stop-color="#FAF3E3" />
+      <stop offset="100%" stop-color="#E6D5B8" />
+    </linearGradient>
+    <linearGradient id="ribbonGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#F59E0B" />
+      <stop offset="100%" stop-color="#B45309" />
+    </linearGradient>
+    <filter id="bookShadow" x="-15%" y="-15%" width="130%" height="140%">
+      <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#000000" flood-opacity="0.45" />
     </filter>
   </defs>
 
-  <!-- Background Base -->
-  <rect width="512" height="512" rx="112" fill="url(#bgGrad)" />
+  <!-- Classic Deep Navy Rounded Icon Canvas -->
+  <rect width="512" height="512" rx="112" fill="url(#navyBg)" />
+  <rect x="18" y="18" width="476" height="476" rx="96" fill="none" stroke="#F5C842" stroke-opacity="0.16" stroke-width="2" />
 
-  <!-- Outer Ring Accent -->
-  <circle cx="256" cy="235" r="195" fill="none" stroke="url(#goldGrad)" stroke-width="4" opacity="0.35" />
-  <circle cx="256" cy="235" r="182" fill="none" stroke="url(#goldGrad)" stroke-width="2" stroke-dasharray="8 6" opacity="0.6" />
+  <!-- Classic Open-Page Small Book Mark -->
+  <g filter="url(#bookShadow)">
+    <!-- Gold Hardcover Cradle -->
+    <path
+      d="M106 184 Q106 172 120 174 L256 194 L392 174 Q406 172 406 184 L406 330 Q406 344 390 342 C344 336 294 340 256 356 C218 340 168 336 122 342 Q106 344 106 330 Z"
+      fill="url(#goldCover)"
+    />
 
-  <!-- Inner Medallion -->
-  <circle cx="256" cy="235" r="148" fill="#0A1626" stroke="url(#goldGrad)" stroke-width="5" filter="url(#shadow)" />
+    <!-- Subtle Page Stack Thickness -->
+    <path
+      d="M118 312 C164 306 214 311 256 332 C298 311 348 306 394 312 L394 326 C348 320 298 324 256 344 C214 324 164 320 118 326 Z"
+      fill="#D6C098"
+    />
 
-  <!-- LineBook Pro Iconic Ledger / Financial Shield Emblem -->
-  <!-- Book / Ledger Base with Golden Spine -->
-  <rect x="180" y="145" width="152" height="175" rx="16" fill="url(#shieldGrad)" stroke="url(#goldGrad)" stroke-width="4" />
-  <!-- Spine Line -->
-  <line x1="210" y1="145" x2="210" y2="320" stroke="url(#goldGrad)" stroke-width="4" opacity="0.7" />
+    <!-- Left Open Ivory Page -->
+    <path
+      d="M118 166 C118 156 126 150 137 151 C176 155 224 163 255 186 L255 330 C219 310 172 306 132 312 C123 313 118 308 118 298 Z"
+      fill="url(#pageLeft)"
+    />
 
-  <!-- Rupee & Growth Line Symbol in Gold -->
-  <!-- Rupee Symbol -->
-  <path d="M236 185 L282 185 M236 198 L276 198 M236 185 C270 185 270 220 236 220 L278 275" 
-        fill="none" stroke="url(#goldGrad)" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" />
+    <!-- Right Open Ivory Page -->
+    <path
+      d="M257 186 C288 163 336 155 375 151 C386 150 394 156 394 166 L394 298 C394 308 389 313 380 312 C340 306 293 310 257 330 Z"
+      fill="url(#pageRight)"
+    />
 
-  <!-- Security Shield Sparkle Accent -->
-  <polygon points="256,122 262,136 276,142 262,148 256,162 250,148 236,142 250,136" fill="#FDE047" />
+    <!-- Center Binding Crease -->
+    <line x1="256" y1="186" x2="256" y2="332" stroke="#B45309" stroke-opacity="0.35" stroke-width="3" stroke-linecap="round" />
 
-  <!-- Growth Line Curves -->
-  <path d="M190 285 Q220 250 256 260 T318 220" fill="none" stroke="#10B981" stroke-width="4" stroke-linecap="round" />
-  <circle cx="318" cy="220" r="5" fill="#10B981" />
+    <!-- Left Page Classic Ledger Lines -->
+    <path d="M144 198 Q190 200 232 214" fill="none" stroke="#B45309" stroke-opacity="0.5" stroke-width="6.5" stroke-linecap="round" />
+    <path d="M144 232 Q190 234 232 248" fill="none" stroke="#B45309" stroke-opacity="0.5" stroke-width="6.5" stroke-linecap="round" />
+    <path d="M144 266 Q190 268 232 282" fill="none" stroke="#B45309" stroke-opacity="0.5" stroke-width="6.5" stroke-linecap="round" />
 
-  <!-- Branding Text: LineBook Pro -->
-  <text x="256" y="415" text-anchor="middle" font-family="'Plus Jakarta Sans', system-ui, -apple-system, sans-serif" font-size="34" font-weight="900" fill="url(#goldGrad)" letter-spacing="4">LINEBOOK PRO</text>
-  <text x="256" y="448" text-anchor="middle" font-family="'Plus Jakarta Sans', system-ui, -apple-system, sans-serif" font-size="14" font-weight="800" fill="#94A3B8" letter-spacing="6">VILLAGE FINANCE</text>
+    <!-- Right Page Classic Ledger Lines -->
+    <path d="M280 214 Q322 200 368 198" fill="none" stroke="#B45309" stroke-opacity="0.5" stroke-width="6.5" stroke-linecap="round" />
+    <path d="M280 248 Q322 234 368 232" fill="none" stroke="#B45309" stroke-opacity="0.5" stroke-width="6.5" stroke-linecap="round" />
+    <path d="M280 282 Q322 268 368 266" fill="none" stroke="#B45309" stroke-opacity="0.5" stroke-width="6.5" stroke-linecap="round" />
+
+    <!-- Classic Gold Bookmark Ribbon -->
+    <path d="M330 155 L356 152 L356 218 L343 206 L330 218 Z" fill="url(#ribbonGrad)" />
+  </g>
 </svg>

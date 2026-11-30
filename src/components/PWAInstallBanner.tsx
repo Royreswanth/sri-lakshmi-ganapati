@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Download, Smartphone, X, CheckCircle2, Share2, PlusSquare, MoreVertical } from 'lucide-react';
+import { Download, Smartphone, X, Share2, PlusSquare } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { Language } from '../types';
 
@@ -115,8 +115,16 @@ export const PWAInstallBanner: React.FC<PWAInstallBannerProps> = ({ lang = 'te' 
                     <p className="font-bold text-slate-800 dark:text-slate-200">
                       {lang === 'te' ? 'షేర్ (Share) బటన్ నొక్కండి' : 'Tap the Share Button'}
                     </p>
-                    <p className="text-[11px] text-slate-500 mt-0.5 flex items-center gap-1">
-                      Safari బ్రౌజర్ క్రింద ఉండే <Share2 className="w-3.5 h-3.5 text-blue-500 inline" /> ఐకాన్ నొక్కండి.
+                    <p className="text-[11px] text-slate-500 mt-0.5 flex items-center gap-1 flex-wrap">
+                      {lang === 'te' ? (
+                        <>
+                          Safari బ్రౌజర్ క్రింద ఉండే <Share2 className="w-3.5 h-3.5 text-blue-500 inline" /> ఐకాన్ నొక్కండి.
+                        </>
+                      ) : (
+                        <>
+                          Tap the <Share2 className="w-3.5 h-3.5 text-blue-500 inline" /> icon at the bottom of Safari.
+                        </>
+                      )}
                     </p>
                   </div>
                 </div>
@@ -129,8 +137,16 @@ export const PWAInstallBanner: React.FC<PWAInstallBannerProps> = ({ lang = 'te' 
                     <p className="font-bold text-slate-800 dark:text-slate-200">
                       {lang === 'te' ? '"Add to Home Screen" ఎంచుకోండి' : 'Select "Add to Home Screen"'}
                     </p>
-                    <p className="text-[11px] text-slate-500 mt-0.5 flex items-center gap-1">
-                      మెనూని క్రిందికి స్క్రోల్ చేసి <PlusSquare className="w-3.5 h-3.5 text-emerald-500 inline" /> బటన్ నొక్కండి.
+                    <p className="text-[11px] text-slate-500 mt-0.5 flex items-center gap-1 flex-wrap">
+                      {lang === 'te' ? (
+                        <>
+                          మెనూని క్రిందికి స్క్రోల్ చేసి <PlusSquare className="w-3.5 h-3.5 text-emerald-500 inline" /> బటన్ నొక్కండి.
+                        </>
+                      ) : (
+                        <>
+                          Scroll down the share sheet and tap <PlusSquare className="w-3.5 h-3.5 text-emerald-500 inline" /> Add to Home Screen.
+                        </>
+                      )}
                     </p>
                   </div>
                 </div>

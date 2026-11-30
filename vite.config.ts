@@ -14,12 +14,12 @@ export default defineConfig(() => {
         includeAssets: ['favicon.ico', 'apple-touch-icon.png', 'icon.svg'],
         manifest: {
           id: '/',
-          name: 'Sri Lakshmi Ganapati',
-          short_name: 'SLG Finance',
+          name: 'LineBook Pro - Village Finance Manager',
+          short_name: 'LineBook Pro',
           description:
             'Private mobile-first village finance manager for weekly micro-lending collections, loan tracking, and village accounts.',
-          theme_color: '#084D6E',
-          background_color: '#000000',
+          theme_color: '#0B1728',
+          background_color: '#0B1728',
           display: 'standalone',
           orientation: 'portrait',
           start_url: '/',

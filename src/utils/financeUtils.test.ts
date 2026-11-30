@@ -10,9 +10,9 @@ import {
   calculateTotalShortfall,
   calculateOutstandingInField,
   calculateTodayCashInBag,
-  calculateTotalPersonalUse,
   calculateNetProfit,
   applyCollectionEntriesIdempotently,
+  simulateBorrowerDraftEntry,
   settleBorrowerEarly,
   renewBorrowerLoan,
   calculateLoanBreakdown,
@@ -935,4 +935,63 @@ test('DD-MM-YYYY date helpers format, auto-hyphenate, and validate calendar date
   assert.equal(parseDDMMYYYYToIso('31-02-2026'), null);
   assert.equal(parseDDMMYYYYToIso('29-13-2026'), null);
   assert.equal(parseDDMMYYYYToIso('not-a-date'), null);
+});
+
+test('simulateBorrowerDraftEntry accurately reflects new entries, same-day re-edits, undoing, and completion', () => {
+  const baseBorrower: Borrower = {
+    id: 'b_sim',
+    seqNo: '1',
+    name: 'Lakshmi',
+    loanAmt: 10000,
+    durationWeeks: 12,
+    repaymentFreq: 'weekly',
+    interestPct: 20,
+    weeklyDue: 1000,
+    totalReturn: 12000,
+    weeksPaid: 10,
+    startDate: '2026-09-01',
+    isOngoing: false,
+    history: [
+      ...Array.from({ length: 10 }, (_, idx) => ({
+        date: `2026-09-${String(idx + 8).padStart(2, '0')}`,
+        status: 'paid' as const,
+        amtPaid: 1000,
+      })),
+    ],
+  };
+
+  // First entry today: Paid ₹1,000 -> week 11/12, remaining ₹1,000
+  const sim1 = simulateBorrowerDraftEntry(
+    baseBorrower,
+    { borrowerId: 'b_sim', status: 'paid', amtPaid: 1000, payMethod: 'cash' },
+    '2026-11-30'
+  );
+  assert.equal(sim1.updatedBorrower.weeksPaid, 11);
+  assert.equal(sim1.remainingBalance, 1000);
+  assert.equal(sim1.isCompleted, false);
+
+  // Saved same-day entry switched to Extra +₹1,000 (total ₹2,000) -> remaining ₹0, completed!
+  const sim2 = simulateBorrowerDraftEntry(
+    sim1.updatedBorrower,
+    { borrowerId: 'b_sim', status: 'extra', amtPaid: 2000, extraAmt: 1000, payMethod: 'phonepe' },
+    '2026-11-30'
+  );
+  assert.equal(sim2.updatedBorrower.weeksPaid, 11);
+  assert.equal(sim2.remainingBalance, 0);
+  assert.equal(sim2.isCompleted, true);
+
+  // Switching saved paid entry to skip rolls back weekPaid to 10 and extends duration to 13
+  const simSkip = simulateBorrowerDraftEntry(
+    sim1.updatedBorrower,
+    { borrowerId: 'b_sim', status: 'skip', amtPaid: 0 },
+    '2026-11-30'
+  );
+  assert.equal(simSkip.updatedBorrower.weeksPaid, 10);
+  assert.equal(simSkip.updatedBorrower.durationWeeks, 13);
+  assert.equal(simSkip.remainingBalance, 2000);
+
+  // Undoing today's saved entry (undefined) restores exact pre-today balance ₹2,000
+  const simUndo = simulateBorrowerDraftEntry(sim1.updatedBorrower, undefined, '2026-11-30');
+  assert.equal(simUndo.updatedBorrower.weeksPaid, 10);
+  assert.equal(simUndo.remainingBalance, 2000);
 });

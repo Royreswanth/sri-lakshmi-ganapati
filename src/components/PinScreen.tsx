@@ -1,19 +1,16 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import {
   Delete,
   Fingerprint,
   Globe,
   Shield,
   ArrowLeft,
-  Lock,
-  Smartphone,
 } from "lucide-react";
 import { Language, EmblemType } from "../types";
 import { translations } from "../translations";
 import { BusinessEmblem } from "./BusinessEmblem";
 import {
   isNativeAndroidApk,
-  checkNativeBiometricAvailability,
   authenticateNativeBiometric,
 } from "../utils/platformUtils";
 
@@ -32,8 +29,8 @@ export const PinScreen: React.FC<PinScreenProps> = ({
   storedPin,
   onUnlock,
   businessName = "LineBook Pro",
-  tagline = "FINANCE & LINE",
-  emblem = "ganesha",
+  tagline = "Weekly Line Finance",
+  emblem = "linebook",
   brandColor = "#D97706",
   lang,
   onToggleLang,
@@ -42,7 +39,7 @@ export const PinScreen: React.FC<PinScreenProps> = ({
   const [err, setErr] = useState("");
   const [shake, setShake] = useState(false);
   const [isAuthenticating, setIsAuthenticating] = useState(false);
-  const [hasWebAuthnSupport, setHasWebAuthnSupport] = useState(false);
+  const audioCtxRef = useRef<AudioContext | null>(null);
 
   // 5-Attempt Security Lockout Protection (persisted across reloads in localStorage)
   const [failedAttempts, setFailedAttempts] = useState<number>(() => {
@@ -62,57 +59,47 @@ export const PinScreen: React.FC<PinScreenProps> = ({
   const [remainingLockout, setRemainingLockout] = useState<number>(0);
 
   useEffect(() => {
-    const checkLock = () => {
-      const now = Date.now();
-      if (lockoutUntil > now) {
-        setRemainingLockout(Math.ceil((lockoutUntil - now) / 1000));
+    const now = Date.now();
+    if (lockoutUntil <= now) {
+      setRemainingLockout(0);
+      return;
+    }
+    setRemainingLockout(Math.ceil((lockoutUntil - now) / 1000));
+    const interval = setInterval(() => {
+      const rem = lockoutUntil - Date.now();
+      if (rem > 0) {
+        setRemainingLockout(Math.ceil(rem / 1000));
       } else {
         setRemainingLockout(0);
+        clearInterval(interval);
       }
-    };
-    checkLock();
-    const interval = setInterval(checkLock, 500);
+    }, 500);
     return () => clearInterval(interval);
   }, [lockoutUntil]);
 
-  const t = translations[lang];
-
-  // Detect whether native APK biometric hardware or browser WebAuthn platform sensor is available
   useEffect(() => {
-    let isMounted = true;
-    const checkSupport = async () => {
-      try {
-        if (isNativeAndroidApk()) {
-          const nativeRes = await checkNativeBiometricAvailability();
-          if (isMounted) setHasWebAuthnSupport(nativeRes.available);
-          return;
-        }
-        if (
-          window.isSecureContext &&
-          window.PublicKeyCredential &&
-          typeof PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable === "function"
-        ) {
-          const available = await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable();
-          if (isMounted) setHasWebAuthnSupport(!!available);
-        } else {
-          if (isMounted) setHasWebAuthnSupport(false);
-        }
-      } catch {
-        if (isMounted) setHasWebAuthnSupport(false);
-      }
-    };
-    void checkSupport();
     return () => {
-      isMounted = false;
+      if (audioCtxRef.current) {
+        void audioCtxRef.current.close().catch(() => {});
+        audioCtxRef.current = null;
+      }
     };
   }, []);
 
-  // Web Audio Synth for authentic tactile/haptic cues
+  const t = translations[lang];
+
+  // Web Audio Synth for authentic tactile/haptic cues (reuses a single AudioContext)
   const playAudio = (type: "touch" | "success" | "error") => {
     try {
       const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
       if (!AudioCtx) return;
-      const ctx = new AudioCtx();
+      if (!audioCtxRef.current || audioCtxRef.current.state === "closed") {
+        audioCtxRef.current = new AudioCtx();
+      }
+      const ctx = audioCtxRef.current;
+      if (ctx.state === "suspended") {
+        void ctx.resume().catch(() => {});
+      }
       const now = ctx.currentTime;
 
       if (type === "touch") {

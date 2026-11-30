@@ -26,8 +26,8 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
   onBack,
   rightAction,
   businessName = "LineBook Pro",
-  tagline = "FINANCE & LINE",
-  emblem = "ganesha",
+  tagline = "Weekly Line Finance",
+  emblem = "linebook",
   brandColor = "#D97706",
   lang,
   theme = "light",
@@ -36,74 +36,95 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
   onLock,
   showFullBranding = false,
 }) => {
+  const isHomeBranding = (showFullBranding || !title) && !onBack;
+  const accentColor = brandColor || "#D97706";
+
   return (
-    <header className="px-4 py-3 sticky top-0 z-40 transition-colors backdrop-blur-md bg-white/80 dark:bg-[#0B0F19]/80 border-b border-slate-200/80 dark:border-slate-800/80 print:hidden">
-      <div className="flex items-center justify-between gap-2">
-        {/* Left Action: Prominent Back button or clean spacing (Menu option removed as requested) */}
-        <div className="w-10 flex items-center justify-start">
-          {onBack ? (
-            <button
-              onClick={onBack}
-              className="w-10 h-10 rounded-full flex items-center justify-center bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:text-blue-600 dark:hover:text-blue-400 active:scale-95 transition-all shadow-sm cursor-pointer"
-              title="Go Back"
-              aria-label="Go Back"
-            >
-              <ArrowLeft className="w-5 h-5" />
-            </button>
-          ) : (
-            <div className="w-10 h-10 flex items-center justify-center">
-              {/* Subtle small emblem mark for branding presence when at root */}
-              <div className="w-8 h-8 rounded-full bg-slate-100 dark:bg-slate-800/80 border border-slate-200/60 dark:border-slate-700/60 flex items-center justify-center shadow-xs">
-                <BusinessEmblem emblem={emblem} size={20} color={brandColor} />
+    <header className="px-3 sm:px-5 py-2.5 sticky top-0 z-40 transition-colors bg-white dark:bg-[#0B0F19] border-b border-slate-200 dark:border-slate-800 shadow-[0_1px_4px_rgba(15,23,42,0.06)] print:hidden">
+      <div className="max-w-lg md:max-w-3xl lg:max-w-5xl mx-auto flex items-center justify-between gap-2">
+        {isHomeBranding ? (
+          <>
+            {/* Symmetric Left Emblem Badge on Desktop/Tablet; omitted on narrow mobile so centered brand name never clips */}
+            <div className="hidden sm:flex sm:w-[116px] items-center justify-start shrink-0">
+              <div className="w-10 h-10 rounded-full bg-slate-50 dark:bg-slate-800/90 border border-slate-200 dark:border-slate-700 flex items-center justify-center shadow-xs">
+                <BusinessEmblem emblem={emblem} size={23} color={accentColor} />
               </div>
             </div>
-          )}
-        </div>
 
-        {/* Center: Branding or Screen Title */}
-        {showFullBranding || !title ? (
-          <div className="flex-1 flex flex-col items-center justify-center text-center px-1 overflow-hidden">
-            <div className="flex items-center justify-center gap-1.5">
-              <BusinessEmblem emblem={emblem} size={28} color={brandColor} />
-              <h1
-                className="text-base sm:text-lg font-black tracking-tight leading-none truncate font-sans"
-                style={{ color: brandColor || "#D97706" }}
-              >
-                {businessName}
-              </h1>
+            {/* Classic Centered Brand Lockup with Flanking Tagline Rules */}
+            <div className="flex-1 min-w-0 flex flex-col items-center justify-center text-center px-1">
+              <div className="inline-flex items-center justify-center gap-2 max-w-full">
+                <span className="shrink-0 flex items-center justify-center">
+                  <BusinessEmblem emblem={emblem} size={23} color={accentColor} />
+                </span>
+                <h1
+                  className="font-serif font-bold text-[16px] sm:text-xl tracking-tight leading-snug text-center break-words line-clamp-2"
+                  style={{ color: accentColor }}
+                >
+                  {businessName || "LineBook Pro"}
+                </h1>
+              </div>
+
+              {tagline ? (
+                <div className="flex items-center justify-center gap-2 mt-0.5 w-full max-w-[260px]">
+                  <span
+                    className="h-px flex-1 max-w-[26px] opacity-45"
+                    style={{ backgroundColor: accentColor }}
+                  />
+                  <p className="text-[9.5px] sm:text-[10px] tracking-[0.16em] font-bold uppercase text-slate-600 dark:text-slate-300 truncate">
+                    {tagline}
+                  </p>
+                  <span
+                    className="h-px flex-1 max-w-[26px] opacity-45"
+                    style={{ backgroundColor: accentColor }}
+                  />
+                </div>
+              ) : null}
             </div>
-            <div className="flex items-center gap-1.5 mt-1">
-              <span className="w-3.5 h-px opacity-40" style={{ backgroundColor: brandColor || "#D97706" }} />
-              <span className="text-[9px] tracking-widest font-extrabold uppercase opacity-80 text-slate-600 dark:text-slate-400">
-                {tagline}
-              </span>
-              <span className="w-3.5 h-px opacity-40" style={{ backgroundColor: brandColor || "#D97706" }} />
-            </div>
-          </div>
+          </>
         ) : (
-          <div className="flex-1 text-center px-2">
-            <h2 className="text-base font-bold text-slate-900 dark:text-slate-100 truncate">
-              {title}
-            </h2>
-            {subtitle && (
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 font-medium truncate">
-                {subtitle}
-              </p>
-            )}
-          </div>
+          /* Inner Tab Header: Back Button + Centered Classic Title */
+          <>
+            <div className="w-10 sm:w-[116px] flex items-center justify-start shrink-0">
+              {onBack ? (
+                <button
+                  onClick={onBack}
+                  className="w-9 h-9 rounded-full flex items-center justify-center bg-slate-50 dark:bg-slate-800/90 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:text-blue-600 dark:hover:text-blue-400 active:scale-95 transition-all shadow-xs cursor-pointer"
+                  title="Go Back"
+                  aria-label="Go Back"
+                >
+                  <ArrowLeft className="w-4 h-4" />
+                </button>
+              ) : (
+                <div className="w-9 h-9 rounded-full bg-slate-50 dark:bg-slate-800/90 border border-slate-200 dark:border-slate-700 flex items-center justify-center">
+                  <BusinessEmblem emblem={emblem} size={20} color={accentColor} />
+                </div>
+              )}
+            </div>
+
+            <div className="flex-1 min-w-0 text-center px-1">
+              <h2 className="font-serif text-base sm:text-lg font-bold text-slate-900 dark:text-slate-100 truncate">
+                {title}
+              </h2>
+              {subtitle && (
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 font-medium truncate">
+                  {subtitle}
+                </p>
+              )}
+            </div>
+          </>
         )}
 
-        {/* Right Action: Theme Switch, Language, Lock */}
-        <div className="flex items-center justify-end gap-1.5">
+        {/* Right Utility Controls: Theme Switch, Language, Lock */}
+        <div className="flex items-center justify-end gap-1.5 shrink-0 sm:w-[116px]">
           {rightAction ? (
             rightAction
           ) : (
             <div className="flex items-center gap-1.5">
-              {/* Dark / Light Mode Toggle */}
               {onToggleTheme && (
                 <button
                   onClick={onToggleTheme}
-                  className="w-9 h-9 rounded-full flex items-center justify-center bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-amber-400 hover:scale-105 active:scale-95 transition-all shadow-xs cursor-pointer"
+                  className="w-9 h-9 rounded-full flex items-center justify-center bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-amber-400 hover:scale-105 active:scale-95 transition-all shadow-xs cursor-pointer"
                   title={theme === "dark" ? "Switch to Light Mode" : "Switch to Dark Mode"}
                   aria-label="Toggle Theme"
                 >
@@ -115,23 +136,23 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
                 </button>
               )}
 
-              {/* Language Toggle */}
               {onToggleLang && (
                 <button
                   onClick={onToggleLang}
-                  className="w-9 h-9 rounded-full flex items-center justify-center bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:scale-105 active:scale-95 transition-all shadow-xs cursor-pointer"
+                  className="w-9 h-9 rounded-full flex items-center justify-center bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:scale-105 active:scale-95 transition-all shadow-xs cursor-pointer"
                   title="Toggle Language"
+                  aria-label="Toggle Language"
                 >
-                  <span className="text-[11px] font-black">{lang === "en" ? "తె" : "EN"}</span>
+                  <span className="text-[11px] font-extrabold">{lang === "en" ? "తె" : "EN"}</span>
                 </button>
               )}
 
-              {/* Lock Button */}
               {onLock && (
                 <button
                   onClick={onLock}
-                  className="w-9 h-9 rounded-full flex items-center justify-center bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:text-red-600 dark:hover:text-red-400 active:scale-95 transition-all shadow-xs cursor-pointer"
+                  className="w-9 h-9 rounded-full flex items-center justify-center bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:text-red-600 dark:hover:text-red-400 active:scale-95 transition-all shadow-xs cursor-pointer"
                   title="Lock App"
+                  aria-label="Lock App"
                 >
                   <Lock className="w-4 h-4" />
                 </button>

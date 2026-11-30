@@ -1,13 +1,11 @@
 import React, { useEffect, useState } from "react";
 import {
   TrendingUp,
-  Calendar,
   Building2,
   ChevronRight,
   ArrowLeft,
   Coins,
   CheckCircle2,
-  AlertCircle,
   PiggyBank,
   Receipt,
   Wallet,

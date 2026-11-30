@@ -1,6 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { isUntouchedDemoData, clearAllAppData, STORAGE_KEYS } from "./storage";
+import {
+  isUntouchedDemoData,
+  clearAllAppData,
+  restoreBackupPayload,
+  STORAGE_KEYS,
+  DEFAULT_PROFILE,
+  sanitizeOwnerName,
+} from "./storage";
 
 // Polyfill minimal localStorage for Node unit tests
 function installMockLocalStorage(initial: Record<string, string> = {}) {
@@ -132,3 +139,40 @@ test("clearAllAppData clears all financial keys and preserves profile/PIN unless
   assert.equal(store.has(STORAGE_KEYS.PROFILE), false);
   assert.equal(store.has(STORAGE_KEYS.PIN), false);
 });
+
+test("DEFAULT_PROFILE starts with linebook emblem, empty ownerName, and sanitizeOwnerName clears legacy placeholders", () => {
+  assert.equal(DEFAULT_PROFILE.emblem, "linebook");
+  assert.equal(DEFAULT_PROFILE.ownerName, "");
+  assert.match(DEFAULT_PROFILE.trialEndsAt || "", /^\d{4}-\d{2}-\d{2}$/);
+  assert.equal(sanitizeOwnerName("Owner / Partner"), "");
+  assert.equal(sanitizeOwnerName("   "), "");
+  assert.equal(sanitizeOwnerName("Srinivas Rao"), "Srinivas Rao");
+});
+
+test("restoreBackupPayload rejects non-object or array slg_data, skips undefined keys, and restores valid payloads", () => {
+  const store = installMockLocalStorage({
+    [STORAGE_KEYS.DATA]: JSON.stringify({ villages: [], borrowers: {} }),
+  });
+
+  // Array slg_data must be rejected cleanly without corrupting storage
+  const arrayRes = restoreBackupPayload({
+    keys: { [STORAGE_KEYS.DATA]: ["bad"] },
+  });
+  assert.equal(arrayRes.success, false);
+
+  // Undefined key values must not write literal "undefined" strings
+  const okRes = restoreBackupPayload({
+    keys: {
+      [STORAGE_KEYS.DATA]: {
+        villages: [{ id: "v1", name: "Polamuru", day: "Monday" }],
+        borrowers: { v1: [{ id: "b1", name: "Raju" }] },
+      },
+      [STORAGE_KEYS.PIN]: undefined,
+    },
+  });
+  assert.equal(okRes.success, true);
+  assert.equal(okRes.borrowerCount, 1);
+  assert.equal(store.has(STORAGE_KEYS.PIN), false);
+  assert.ok(store.has("slg_safety_pre_restore"));
+});
+

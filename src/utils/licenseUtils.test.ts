@@ -7,6 +7,7 @@ import {
   applyActivationToProfile,
   buildSubscriptionWhatsAppUrl,
   computeExpiryForPlan,
+  determineLegacyProfileAction,
   evaluateSubscriptionAccess,
   generateActivationKey,
   verifyActivationKey,
@@ -126,4 +127,64 @@ test("Dad Lifetime Free Pass and Owner Admin Google email always grant access", 
   assert.equal(ownerAccess.allowed, true);
   assert.equal(ownerAccess.reason, "owner_admin");
   assert.equal(ownerAccess.isOwner, true);
+});
+
+test("determineLegacyProfileAction grandfathers pre-SaaS real data even when slg_profile was absent", () => {
+  // Pre-SaaS phone with existing real ledger and no slg_profile yet -> grandfather_lifetime_free
+  assert.equal(
+    determineLegacyProfileAction({
+      rawProfileJson: null,
+      hasExistingRealData: true,
+      wasDemoSeed: false,
+    }),
+    "grandfather_lifetime_free"
+  );
+
+  // Pre-SaaS phone with profile JSON saved before subscription fields existed -> grandfather_lifetime_free
+  assert.equal(
+    determineLegacyProfileAction({
+      rawProfileJson: JSON.stringify({ businessName: "Sri Lakshmi Ganapati" }),
+      hasExistingRealData: true,
+      wasDemoSeed: false,
+    }),
+    "grandfather_lifetime_free"
+  );
+
+  // Fresh install with no data -> lock_unsubscribed
+  assert.equal(
+    determineLegacyProfileAction({
+      rawProfileJson: null,
+      hasExistingRealData: false,
+      wasDemoSeed: false,
+    }),
+    "lock_unsubscribed"
+  );
+
+  // Untouched demo seed -> lock_unsubscribed
+  assert.equal(
+    determineLegacyProfileAction({
+      rawProfileJson: null,
+      hasExistingRealData: false,
+      wasDemoSeed: true,
+    }),
+    "lock_unsubscribed"
+  );
+
+  // Explicitly revoked / unsubscribed profile stays unchanged ("none")
+  assert.equal(
+    determineLegacyProfileAction({
+      rawProfileJson: JSON.stringify({ subscriptionStatus: "revoked" }),
+      hasExistingRealData: true,
+      wasDemoSeed: false,
+    }),
+    "none"
+  );
+  assert.equal(
+    determineLegacyProfileAction({
+      rawProfileJson: JSON.stringify({ subscriptionStatus: "unsubscribed" }),
+      hasExistingRealData: false,
+      wasDemoSeed: false,
+    }),
+    "none"
+  );
 });

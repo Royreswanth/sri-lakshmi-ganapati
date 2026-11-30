@@ -54,8 +54,6 @@ import {
 } from "../utils/whatsapp";
 import {
   buildLoanCompletedWeeksSummary,
-  calculateInstallmentDueFromTotal,
-  computeImpliedInterestPct,
   getBorrowerSkippedCount,
   getFrequencyLabel,
   getFrequencyShortPrefix,
@@ -243,9 +241,9 @@ export const BorrowersTab: React.FC<BorrowersTabProps> = ({
     openWhatsApp(b.phone, msg);
   };
 
-  const handleSendLatestReceipt = (b: Borrower, villageName: string) => {
+  const handleSendLatestReceipt = (b: Borrower, villageName: string, villageId?: string) => {
     const rules = getWhatsAppRules();
-    if (isBorrowerReceiptDisabled(b, undefined, rules)) {
+    if (isBorrowerReceiptDisabled(b, villageId, rules)) {
       return;
     }
 
@@ -343,10 +341,25 @@ export const BorrowersTab: React.FC<BorrowersTabProps> = ({
     e.preventDefault();
     if (!selectedBorrower || !profileForm.name.trim()) return;
     const { borrower, villageId, villageName } = selectedBorrower;
+    const nextSeqNo = profileForm.seqNo.trim();
+    if (nextSeqNo) {
+      const dup = (data.borrowers[villageId] || []).find(
+        (b) => b.id !== borrower.id && b.seqNo.toLowerCase() === nextSeqNo.toLowerCase()
+      );
+      if (dup) {
+        showToast(
+          lang === "te"
+            ? `నెం #${nextSeqNo} ఇప్పటికే ${dup.name} కి కేటాయించబడింది`
+            : `Roll #${nextSeqNo} already used by ${dup.name}`,
+          "error"
+        );
+        return;
+      }
+    }
     const updatedBorrower: Borrower = {
       ...borrower,
       name: profileForm.name.trim(),
-      seqNo: profileForm.seqNo.trim(),
+      seqNo: nextSeqNo,
       phone: profileForm.phone.trim(),
       gender: profileForm.gender || undefined,
       age: profileForm.age.trim() || undefined,
@@ -403,13 +416,44 @@ export const BorrowersTab: React.FC<BorrowersTabProps> = ({
     e.preventDefault();
     if (!selectedBorrower) return;
     const { borrower, villageId, villageName } = selectedBorrower;
+    const parsedLoanAmt = parseInt(renewForm.loanAmt, 10);
+    const parsedTotalPayable = parseInt(renewForm.totalPayable, 10);
+
+    if (loanEntryMode === "total_only") {
+      if (!Number.isFinite(parsedTotalPayable) || parsedTotalPayable <= 0) {
+        showToast(
+          lang === "te" ? "దయచేసి సరైన మొత్తం నమోదు చేయండి" : "Please enter a valid total repayable amount",
+          "error"
+        );
+        return;
+      }
+    } else {
+      if (!Number.isFinite(parsedLoanAmt) || parsedLoanAmt <= 0) {
+        showToast(
+          lang === "te" ? "దయచేసి సరైన లోన్ మొత్తం నమోదు చేయండి" : "Please enter a valid loan amount",
+          "error"
+        );
+        return;
+      }
+      if (
+        loanEntryMode === "principal_total" &&
+        (!Number.isFinite(parsedTotalPayable) || parsedTotalPayable <= 0)
+      ) {
+        showToast(
+          lang === "te" ? "దయచేసి చెల్లించాల్సిన మొత్తం నమోదు చేయండి" : "Please enter a valid total repayable amount",
+          "error"
+        );
+        return;
+      }
+    }
+
     const durationWeeks = Math.max(1, parseInt(renewForm.durationWeeks, 10) || 12);
     const overrideDue = parseInt(renewForm.weeklyOverride, 10) || undefined;
     const resolvedTerms = resolveLoanTermsByMode({
       mode: loanEntryMode,
-      loanAmtInput: parseInt(renewForm.loanAmt, 10) || 10000,
+      loanAmtInput: Number.isFinite(parsedLoanAmt) && parsedLoanAmt > 0 ? parsedLoanAmt : 0,
       interestPctInput: parseFloat(renewForm.interestPct) || 0,
-      totalPayableInput: parseInt(renewForm.totalPayable, 10) || 0,
+      totalPayableInput: Number.isFinite(parsedTotalPayable) && parsedTotalPayable > 0 ? parsedTotalPayable : 0,
       periods: durationWeeks,
       weeklyOverride: overrideDue || 0,
     });
@@ -1254,7 +1298,8 @@ export const BorrowersTab: React.FC<BorrowersTabProps> = ({
                       onClick={() =>
                         handleSendLatestReceipt(
                           selectedBorrower.borrower,
-                          selectedBorrower.villageName
+                          selectedBorrower.villageName,
+                          selectedBorrower.villageId
                         )
                       }
                       className="min-h-[44px] py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-xs cursor-pointer transition-all"

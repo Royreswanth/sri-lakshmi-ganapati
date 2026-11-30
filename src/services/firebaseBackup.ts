@@ -471,9 +471,10 @@ export async function checkAndAutoBackup(force = false): Promise<void> {
     }
 
     const last = localStorage.getItem("slg_last_cloud_backup");
+    const lastMs = last ? Date.parse(last) : NaN;
     const now = Date.now();
 
-    if (!last || force || now - new Date(last).getTime() > 4 * 60 * 60 * 1000) {
+    if (!Number.isFinite(lastMs) || force || now - lastMs > 4 * 60 * 60 * 1000) {
       await uploadCloudBackup(true);
     }
   } catch (e) {

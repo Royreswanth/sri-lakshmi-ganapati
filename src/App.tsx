@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef } from "react";
 import { Sparkles, ArrowRight } from "lucide-react";
 import { PinScreen } from "./components/PinScreen";
 import { HeaderNav } from "./components/HeaderNav";
@@ -38,6 +38,7 @@ import {
   applyActivationToProfile,
   applyCloudLicenseToProfile,
   applyDeviceGrantToProfile,
+  determineLegacyProfileAction,
   evaluateSubscriptionAccess,
   getOrCreateDeviceId,
   isOwnerAdminEmail,
@@ -64,6 +65,7 @@ import {
 } from "./services/firebaseBackup";
 import { OfflineIndicator } from "./components/OfflineIndicator";
 import { SubscriptionPaywall } from "./components/SubscriptionPaywall";
+import { LaunchSkeleton } from "./components/LaunchSkeleton";
 
 interface ToastState {
   msg: string;
@@ -149,9 +151,39 @@ export default function App() {
     }
   });
 
+  // Launch skeleton stencil state (2.8s right after unlock for cloud sync & SaaS polish)
+  const [launchingSkeleton, setLaunchingSkeleton] = useState(false);
+  const launchSkeletonTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   // Toast notification
   const [toast, setToast] = useState<ToastState | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const handleUnlockApp = () => {
+    setUnlocked(true);
+    setLaunchingSkeleton(true);
+    if (launchSkeletonTimerRef.current) {
+      clearTimeout(launchSkeletonTimerRef.current);
+    }
+    launchSkeletonTimerRef.current = setTimeout(() => {
+      setLaunchingSkeleton(false);
+    }, 2800);
+  };
+
+  useEffect(() => {
+    window.scrollTo(0, 0);
+  }, [tab]);
+
+  useEffect(() => {
+    return () => {
+      if (launchSkeletonTimerRef.current) {
+        clearTimeout(launchSkeletonTimerRef.current);
+      }
+      if (toastTimerRef.current) {
+        clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
 
   const navigateToTab = (
     targetTab: TabType,
@@ -190,7 +222,7 @@ export default function App() {
   // 3-Minute Auto-lock on inactivity
   useEffect(() => {
     if (!unlocked) return;
-    let timer: NodeJS.Timeout;
+    let timer: ReturnType<typeof setTimeout>;
 
     const resetTimer = () => {
       clearTimeout(timer);
@@ -713,36 +745,47 @@ export default function App() {
       DB.set(STORAGE_KEYS.DATA, emptyLedger);
     }
 
-    if (!profile.subscriptionStatus) {
-      const hasExistingRealData =
-        !wasDemo &&
-        (Object.values(data.borrowers || {}).flat().length > 0 ||
-          Object.keys(collections || {}).length > 0 ||
-          (expenses || []).length > 0);
+    const hasExistingRealData =
+      !wasDemo &&
+      (Object.values(data.borrowers || {}).flat().length > 0 ||
+        Object.keys(collections || {}).length > 0 ||
+        (expenses || []).length > 0);
 
-      if (hasExistingRealData) {
-        // Grandfather pre-existing live lender data (e.g., Dad's phone) as Lifetime Free Family Pass
-        const grandfathered = applyActivationToProfile(profile, {
-          plan: "lifetime_free",
-          expiresAt: "2099-12-31",
-          licenseKey: "LEGACY-FAMILY-FREE",
-          deviceId,
-          activatedBy: "legacy_family",
-        });
-        setProfile(grandfathered);
-        DB.set(STORAGE_KEYS.PROFILE, grandfathered);
-      } else {
-        // Explicitly lock new / empty installs until subscribed or activated
-        const lockedProfile: BusinessProfile = {
-          ...profile,
-          subscriptionPlan: "unsubscribed",
-          subscriptionStatus: "unsubscribed",
-          subscriptionExpiresAt: "",
-          deviceId,
-        };
-        setProfile(lockedProfile);
-        DB.set(STORAGE_KEYS.PROFILE, lockedProfile);
-      }
+    let rawProfileJson: string | null = null;
+    try {
+      rawProfileJson = localStorage.getItem(STORAGE_KEYS.PROFILE);
+    } catch {
+      rawProfileJson = null;
+    }
+
+    const legacyAction = determineLegacyProfileAction({
+      rawProfileJson,
+      hasExistingRealData,
+      wasDemoSeed: wasDemo,
+    });
+
+    if (legacyAction === "grandfather_lifetime_free") {
+      // Grandfather pre-existing live lender data (e.g., Dad's phone) as Lifetime Free Family Pass
+      const grandfathered = applyActivationToProfile(profile, {
+        plan: "lifetime_free",
+        expiresAt: "2099-12-31",
+        licenseKey: "LEGACY-FAMILY-FREE",
+        deviceId,
+        activatedBy: "legacy_family",
+      });
+      setProfile(grandfathered);
+      DB.set(STORAGE_KEYS.PROFILE, grandfathered);
+    } else if (legacyAction === "lock_unsubscribed") {
+      // Explicitly lock new / empty installs until subscribed or activated
+      const lockedProfile: BusinessProfile = {
+        ...profile,
+        subscriptionPlan: "unsubscribed",
+        subscriptionStatus: "unsubscribed",
+        subscriptionExpiresAt: "",
+        deviceId,
+      };
+      setProfile(lockedProfile);
+      DB.set(STORAGE_KEYS.PROFILE, lockedProfile);
     }
   }, []);
 
@@ -782,13 +825,26 @@ export default function App() {
     return (
       <PinScreen
         storedPin={pin}
-        onUnlock={() => setUnlocked(true)}
+        onUnlock={handleUnlockApp}
         businessName={profile.businessName}
         tagline={profile.tagline}
-        emblem={profile.emblem || "ganesha"}
+        emblem={profile.emblem || "linebook"}
         brandColor={profile.brandColor || "#D97706"}
         lang={lang}
         onToggleLang={handleToggleLang}
+      />
+    );
+  }
+
+  // 1b. Brief SaaS Launch Skeleton Stencil (2.8s) right after unlock
+  if (launchingSkeleton) {
+    return (
+      <LaunchSkeleton
+        businessName={profile.businessName}
+        emblem={profile.emblem || "linebook"}
+        brandColor={profile.brandColor || "#D97706"}
+        lang={lang}
+        theme={theme}
       />
     );
   }
@@ -917,7 +973,7 @@ export default function App() {
         showFullBranding={tab === "home"}
         businessName={profile.businessName}
         tagline={profile.tagline}
-        emblem={profile.emblem || "ganesha"}
+        emblem={profile.emblem || "linebook"}
         brandColor={profile.brandColor || "#D97706"}
         lang={lang}
         theme={theme}
@@ -972,8 +1028,9 @@ export default function App() {
         </div>
       )}
 
-      {/* Tab Screen Router */}
+      {/* Tab Screen Router with smooth page-to-page transition */}
       <main className="flex-1 w-full max-w-lg md:max-w-3xl lg:max-w-5xl mx-auto">
+        <div key={tab} className="page-enter">
         {tab === "home" && (
           <HomeTab
             data={data}
@@ -1094,6 +1151,7 @@ export default function App() {
             showToast={showToast}
           />
         )}
+        </div>
       </main>
 
       {/* Soft Neumorphic Floating Bottom Tab Bar */}

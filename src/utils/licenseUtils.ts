@@ -450,3 +450,41 @@ export function buildSubscriptionWhatsAppUrl(params: {
 
   return `https://wa.me/${OWNER_WHATSAPP_NUMBER}?text=${encodeURIComponent(lines.join("\n"))}`;
 }
+
+export interface LegacyProfileResolutionInput {
+  rawProfileJson: string | null;
+  hasExistingRealData: boolean;
+  wasDemoSeed: boolean;
+}
+
+export type LegacyProfileResolutionAction =
+  | "none"
+  | "grandfather_lifetime_free"
+  | "lock_unsubscribed";
+
+export function determineLegacyProfileAction(
+  input: LegacyProfileResolutionInput
+): LegacyProfileResolutionAction {
+  const { rawProfileJson, hasExistingRealData, wasDemoSeed } = input;
+  let parsedRaw: Partial<BusinessProfile> | null = null;
+  if (rawProfileJson) {
+    try {
+      const candidate = JSON.parse(rawProfileJson);
+      if (candidate && typeof candidate === "object" && !Array.isArray(candidate)) {
+        parsedRaw = candidate as Partial<BusinessProfile>;
+      }
+    } catch {
+      parsedRaw = null;
+    }
+  }
+
+  if (parsedRaw?.subscriptionStatus) {
+    return "none";
+  }
+
+  if (!wasDemoSeed && hasExistingRealData) {
+    return "grandfather_lifetime_free";
+  }
+
+  return "lock_unsubscribed";
+}

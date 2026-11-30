@@ -84,7 +84,7 @@ export const CalculatorTab: React.FC<{ lang?: Language }> = ({ lang = "te" }) =>
 
   // Keypad handlers
   const pressNum = (n: number | string) => {
-    if (newNum) {
+    if (newNum || display === "Error" || display === "NaN") {
       setDisplay(String(n));
       setNewNum(false);
     } else {
@@ -93,7 +93,7 @@ export const CalculatorTab: React.FC<{ lang?: Language }> = ({ lang = "te" }) =>
   };
 
   const pressDot = () => {
-    if (newNum) {
+    if (newNum || display === "Error" || display === "NaN") {
       setDisplay("0.");
       setNewNum(false);
       return;
@@ -101,7 +101,8 @@ export const CalculatorTab: React.FC<{ lang?: Language }> = ({ lang = "te" }) =>
     if (!display.includes(".")) setDisplay((d) => d + ".");
   };
 
-  const calc = (a: number, b: number, o: string) => {
+  const calc = (a: number, b: number, o: string): number | "Error" => {
+    if (!Number.isFinite(a) || !Number.isFinite(b)) return "Error";
     if (o === "+") return Math.round((a + b) * 1e8) / 1e8;
     if (o === "−") return Math.round((a - b) * 1e8) / 1e8;
     if (o === "×") return Math.round(a * b * 1e8) / 1e8;
@@ -111,20 +112,35 @@ export const CalculatorTab: React.FC<{ lang?: Language }> = ({ lang = "te" }) =>
 
   const pressOp = (o: string) => {
     const cur = parseFloat(display);
+    if (!Number.isFinite(cur)) {
+      setDisplay("0");
+      setPrev(0);
+      setOp(o);
+      setNewNum(true);
+      return;
+    }
     if (prev !== null && !newNum && op) {
       const res = calc(prev, cur, op);
       setDisplay(String(res));
-      setPrev(Number(res));
+      setPrev(typeof res === "number" && Number.isFinite(res) ? res : null);
+      setOp(typeof res === "number" ? o : null);
     } else {
       setPrev(cur);
+      setOp(o);
     }
-    setOp(o);
     setNewNum(true);
   };
 
   const pressEq = () => {
     if (prev === null || op === null) return;
     const cur = parseFloat(display);
+    if (!Number.isFinite(cur)) {
+      setDisplay("0");
+      setPrev(null);
+      setOp(null);
+      setNewNum(true);
+      return;
+    }
     const res = calc(prev, cur, op);
     setHistory((h) => [`${prev} ${op} ${cur} = ${res}`, ...h.slice(0, 5)]);
     setDisplay(String(res));
@@ -141,7 +157,11 @@ export const CalculatorTab: React.FC<{ lang?: Language }> = ({ lang = "te" }) =>
   };
 
   const pressPct = () => {
-    setDisplay((d) => String(parseFloat(d) / 100));
+    setDisplay((d) => {
+      const val = parseFloat(d);
+      if (!Number.isFinite(val)) return "0";
+      return String(Math.round((val / 100) * 1e8) / 1e8);
+    });
   };
 
   const keys = [

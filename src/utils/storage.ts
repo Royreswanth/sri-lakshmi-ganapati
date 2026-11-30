@@ -1,4 +1,5 @@
-import type { BusinessProfile, Language, ThemeMode } from "../types.ts";
+import type { BusinessProfile } from "../types.ts";
+import { getTodayStr } from "./dateUtils";
 import { saveOrShareTextFile } from "./platformUtils";
 
 export const STORAGE_KEYS = {
@@ -47,12 +48,20 @@ export const DB = {
 const twoWeeksLater = new Date();
 twoWeeksLater.setDate(twoWeeksLater.getDate() + 14);
 
+export function sanitizeOwnerName(ownerName?: string): string {
+  const trimmed = (ownerName || "").trim();
+  if (!trimmed || trimmed.toLowerCase() === "owner / partner") {
+    return "";
+  }
+  return trimmed;
+}
+
 export const DEFAULT_PROFILE: BusinessProfile = {
   businessName: "LineBook Pro",
   tagline: "Weekly Line Finance",
-  ownerName: "Owner / Partner",
+  ownerName: "",
   phone: "",
-  emblem: "ganesha",
+  emblem: "linebook",
   brandColor: "#D97706",
   modelType: "sole_owner",
   partners: [],
@@ -60,7 +69,7 @@ export const DEFAULT_PROFILE: BusinessProfile = {
   subscriptionPlan: "unsubscribed",
   subscriptionStatus: "unsubscribed",
   subscriptionExpiresAt: "",
-  trialEndsAt: twoWeeksLater.toISOString().split("T")[0],
+  trialEndsAt: getTodayStr(twoWeeksLater),
   lineDaysMode: "specific",
   lineDays: ["Monday", "Tuesday"],
   lineDaysConfigured: false,
@@ -114,7 +123,7 @@ export function generateBackupPayload(): BackupPayload {
 
 export function downloadBackupFile(payload: BackupPayload, filename?: string): void {
   const jsonStr = JSON.stringify(payload, null, 2);
-  const dateStr = new Date().toISOString().split("T")[0];
+  const dateStr = getTodayStr();
   const finalName = filename || `LineBookPro_Backup_${dateStr}.json`;
 
   void saveOrShareTextFile({
@@ -128,7 +137,7 @@ export function downloadBackupFile(payload: BackupPayload, filename?: string): v
 
 export async function shareBackupFile(payload: BackupPayload): Promise<boolean> {
   const jsonStr = JSON.stringify(payload, null, 2);
-  const dateStr = new Date().toISOString().split("T")[0];
+  const dateStr = getTodayStr();
   const fileName = `LineBookPro_Backup_${dateStr}.json`;
 
   return saveOrShareTextFile({
@@ -147,9 +156,10 @@ export function restoreBackupPayload(payload: any): { success: boolean; message:
   }
 
   const keys = payload.keys || payload.data || payload;
+  const coreData = keys?.[STORAGE_KEYS.DATA];
 
-  if (!keys[STORAGE_KEYS.DATA]) {
-    return { success: false, message: "Backup missing core data (slg_data)" };
+  if (!coreData || typeof coreData !== "object" || Array.isArray(coreData)) {
+    return { success: false, message: "Backup missing valid core data (slg_data)" };
   }
 
   try {
@@ -157,7 +167,7 @@ export function restoreBackupPayload(payload: any): { success: boolean; message:
     localStorage.setItem("slg_safety_pre_restore", JSON.stringify(safetySnapshot));
 
     for (const [k, v] of Object.entries(keys)) {
-      if (k.startsWith("slg_")) {
+      if (k.startsWith("slg_") && v !== undefined) {
         localStorage.setItem(k, JSON.stringify(v));
       }
     }

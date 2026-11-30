@@ -2,19 +2,11 @@ import React, { useState, useMemo } from "react";
 import {
   Bell,
   MessageCircle,
-  CheckCircle2,
-  Clock,
   Send,
   Building2,
-  Calendar,
   X,
-  ExternalLink,
-  Phone,
   Copy,
   Check,
-  ChevronRight,
-  Filter,
-  Flame,
 } from "lucide-react";
 import { Borrower, Village, Language, BusinessProfile } from "../types";
 import {
@@ -30,7 +22,6 @@ import {
   getTwoDayAdvanceInfo,
   isReminderSent,
   markReminderSent,
-  normalizePhoneNumber,
   getWhatsAppRules,
   isBorrowerKeypad,
   canAutoSendReminder,
@@ -296,7 +287,7 @@ export const WhatsAppReminderCenter: React.FC<WhatsAppReminderCenterProps> = ({
                 {lang === "te" ? "రిమైండర్ల పురోగతి" : "Reminder Progress"}
               </span>
               <span className="font-extrabold text-emerald-600 dark:text-emerald-400">
-                {reminderStats.sentCount} / {activeBorrowers.length} {lang === "te" ? "పంపబడ్డాయి" : "Sent"} (
+                {reminderStats.sentCount} / {reminderStats.eligibleCount} {lang === "te" ? "పంపబడ్డాయి" : "Sent"} (
                 {reminderStats.progressPct}%)
               </span>
             </div>
@@ -497,9 +488,16 @@ export const WhatsAppReminderCenter: React.FC<WhatsAppReminderCenterProps> = ({
             <div className="flex gap-2">
               <button
                 onClick={async () => {
-                  await navigator.clipboard.writeText(previewMessage);
-                  setCopied(true);
-                  setTimeout(() => setCopied(false), 2000);
+                  try {
+                    await navigator.clipboard.writeText(previewMessage);
+                    setCopied(true);
+                    setTimeout(() => setCopied(false), 2000);
+                  } catch {
+                    showToast?.(
+                      lang === "te" ? "కాపీ చేయడం సాధ్యం కాలేదు" : "Clipboard unavailable — preview shown above",
+                      "info"
+                    );
+                  }
                 }}
                 className="flex-1 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs font-bold flex items-center justify-center gap-1"
               >

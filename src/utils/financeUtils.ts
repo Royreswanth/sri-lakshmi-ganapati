@@ -779,6 +779,33 @@ export function applyCollectionEntriesIdempotently(
   });
 }
 
+/**
+ * Pure simulation helper for UI draft previews and instant WhatsApp receipts
+ * before committing the village collection sheet. Handles same-day re-edits,
+ * undoing an entry, skip/short/extra counts, remaining balance, and completion.
+ */
+export function simulateBorrowerDraftEntry(
+  borrower: Borrower,
+  entry: CollectionEntry | undefined,
+  collectionDateStr: string
+): {
+  updatedBorrower: Borrower;
+  remainingBalance: number;
+  isCompleted: boolean;
+} {
+  const entriesMap: Record<string, CollectionEntry> = entry
+    ? { [borrower.id]: entry }
+    : {};
+  const updatedBorrower = applyCollectionEntriesIdempotently(
+    [borrower],
+    entriesMap,
+    collectionDateStr
+  )[0];
+  const remainingBalance = calculateRemainingBalance(updatedBorrower);
+  const isCompleted = isBorrowerClosed(updatedBorrower);
+  return { updatedBorrower, remainingBalance, isCompleted };
+}
+
 export interface CashbookDataSources {
   collections: Record<string, CollectionRecord>;
   expenses: ExpenseItem[];

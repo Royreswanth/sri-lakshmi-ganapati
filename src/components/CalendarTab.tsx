@@ -134,8 +134,9 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
   // Monthly collection records
   const monthCollections = Object.values(collections)
     .filter((c) => {
-      const cd = new Date(c.date + "T12:00:00");
-      return cd.getMonth() === month && cd.getFullYear() === year;
+      if (!c.date) return false;
+      const [cy, cm] = c.date.split("-").map(Number);
+      return cm === month + 1 && cy === year;
     })
     .sort((a, b) => b.date.localeCompare(a.date));
 
@@ -307,9 +308,10 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    setYear(now.getFullYear());
-                    setMonth(now.getMonth());
-                    setSelectedDate(todayStr);
+                    const freshNow = new Date();
+                    setYear(freshNow.getFullYear());
+                    setMonth(freshNow.getMonth());
+                    setSelectedDate(getTodayStr(freshNow));
                   }}
                   className="min-h-[36px] px-2.5 py-1 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-bold text-slate-700 dark:text-slate-300 cursor-pointer"
                 >

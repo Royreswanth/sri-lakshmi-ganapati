@@ -5,15 +5,12 @@ import {
   Check,
   X,
   Phone,
-  User,
-  Building2,
-  Calendar,
-  Wallet,
   ArrowRight,
   ExternalLink,
 } from "lucide-react";
 import { Borrower, Language, PaymentMethod, PaymentStatus, BusinessProfile } from "../types";
-import { formatCurrency, formatDateIN, getDayName } from "../utils/dateUtils";
+import { formatCurrency, formatDateIN } from "../utils/dateUtils";
+import { getFrequencyShortPrefix } from "../utils/financeUtils";
 import {
   buildWhatsAppReceiptText,
   openWhatsApp,
@@ -24,6 +21,7 @@ import {
 
 interface WhatsAppReceiptModalProps {
   borrower: Borrower | null;
+  villageId?: string;
   villageName: string;
   amtPaid: number;
   status: PaymentStatus;
@@ -41,6 +39,7 @@ interface WhatsAppReceiptModalProps {
 
 export const WhatsAppReceiptModal: React.FC<WhatsAppReceiptModalProps> = ({
   borrower,
+  villageId,
   villageName,
   amtPaid,
   status,
@@ -61,7 +60,7 @@ export const WhatsAppReceiptModal: React.FC<WhatsAppReceiptModalProps> = ({
   if (!borrower) return null;
 
   const rules = getWhatsAppRules();
-  const isReceiptDisabled = isBorrowerReceiptDisabled(borrower, undefined, rules);
+  const isReceiptDisabled = isBorrowerReceiptDisabled(borrower, villageId, rules);
   if (isReceiptDisabled) return null;
 
   const currentPhone = phoneInput || borrower.phone || "";
@@ -125,6 +124,7 @@ export const WhatsAppReceiptModal: React.FC<WhatsAppReceiptModalProps> = ({
 
   const currentWeek = borrower.weeksPaid;
   const totalWeeks = borrower.durationWeeks || 12;
+  const freqPrefix = getFrequencyShortPrefix(borrower.repaymentFreq);
 
   return (
     <div className="fixed inset-0 bg-slate-900/70 backdrop-blur-xs z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 animate-fadeIn">
@@ -165,8 +165,8 @@ export const WhatsAppReceiptModal: React.FC<WhatsAppReceiptModalProps> = ({
             </p>
             <p className="text-[11px] text-emerald-700 dark:text-emerald-400">
               {lang === "te"
-                ? `నగదు: ${formatCurrency(amtPaid)} · Wk ${currentWeek}/${totalWeeks}`
-                : `Collected: ${formatCurrency(amtPaid)} · Wk ${currentWeek}/${totalWeeks}`}
+                ? `నగదు: ${formatCurrency(amtPaid)} · ${freqPrefix} ${currentWeek}/${totalWeeks}`
+                : `Collected: ${formatCurrency(amtPaid)} · ${freqPrefix} ${currentWeek}/${totalWeeks}`}
             </p>
           </div>
         </div>
@@ -207,7 +207,7 @@ export const WhatsAppReceiptModal: React.FC<WhatsAppReceiptModalProps> = ({
                 {lang === "te" ? "వాయిదా వారం:" : "Installment:"}
               </span>
               <span className="font-bold text-blue-900 dark:text-blue-400">
-                Wk {currentWeek} / {totalWeeks}
+                {freqPrefix} {currentWeek} / {totalWeeks}
               </span>
             </div>
 
@@ -253,7 +253,11 @@ export const WhatsAppReceiptModal: React.FC<WhatsAppReceiptModalProps> = ({
             </span>
             {cleanPhone ? (
               <span className="text-emerald-600 font-semibold text-[10px]">
-                {cleanPhone.length === 10 ? "✓ 10-Digits Valid" : `+91 ${cleanPhone}`}
+                {cleanPhone.length === 10
+                  ? "✓ 10-Digits Valid"
+                  : cleanPhone.startsWith("91") && cleanPhone.length === 12
+                  ? `+91 ${cleanPhone.slice(2)}`
+                  : `+91 ${cleanPhone}`}
               </span>
             ) : (
               <span className="text-amber-600 text-[10px]">

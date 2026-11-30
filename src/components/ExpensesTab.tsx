@@ -1,7 +1,6 @@
 import React, { useState } from "react";
 import { Receipt, Plus, Trash2, Fuel, Car, Utensils, Home, Package } from "lucide-react";
 import { ExpenseItem, Language } from "../types";
-import { translations } from "../translations";
 import { formatCurrency, formatDateIN, getTodayStr } from "../utils/dateUtils";
 
 interface ExpensesTabProps {
@@ -22,7 +21,6 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({
   const [amt, setAmt] = useState("");
   const [cat, setCat] = useState<ExpenseItem["cat"]>("travel");
 
-  const t = translations[lang];
   const todayStr = getTodayStr();
 
   const CATS: { id: ExpenseItem["cat"]; label: string; labelTe: string; icon: React.ElementType }[] = [
@@ -35,8 +33,8 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({
 
   const handleAdd = (e: React.FormEvent) => {
     e.preventDefault();
-    const val = parseInt(amt);
-    if (!val || val <= 0) return;
+    const val = parseInt(amt, 10);
+    if (!Number.isFinite(val) || val <= 0) return;
 
     const item: ExpenseItem = {
       id: Date.now(),

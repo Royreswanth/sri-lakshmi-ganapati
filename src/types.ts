@@ -165,12 +165,18 @@ export interface WorkerConfig {
 export type BusinessModelType = "partnership" | "owner_worker" | "sole_owner";
 
 export type EmblemType =
+  | "linebook"
   | "ganesha"
-  | "lakshmi"
   | "venkateswara"
+  | "lakshmi"
   | "shiva"
+  | "om"
   | "cross"
   | "crescent"
+  | "rupee_coin"
+  | "money_bag"
+  | "business_ledger"
+  | "wealth_growth"
   | "crown"
   | "tree";
 
