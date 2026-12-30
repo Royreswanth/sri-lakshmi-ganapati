@@ -21,6 +21,23 @@ export const DEFAULT_WHATSAPP_RULES: WhatsAppRules = {
   villageConfigs: {},
 };
 
+export type ReceiptDeliveryState = "prepared" | "shared" | "confirmed";
+
+/**
+ * Generates a deterministic, human-readable receipt ID bound to borrower, date, and loan cycle.
+ * Reprinting the same payment reuses the exact same receipt ID.
+ */
+export function generateReceiptId(params: {
+  borrowerId: string;
+  dateStr: string;
+  loanCycle?: number;
+}): string {
+  const cleanDate = (params.dateStr || "").replace(/[^0-9]/g, "").slice(0, 8) || "00000000";
+  const cleanId = (params.borrowerId || "B").replace(/[^a-zA-Z0-9]/g, "").toUpperCase().slice(-5) || "B0000";
+  const cycle = Math.max(1, Math.round(Number(params.loanCycle) || 1));
+  return `RCP-${cleanDate}-${cleanId}-C${cycle}`;
+}
+
 interface ReceiptParams {
   borrower: Borrower;
   amtPaid: number;
@@ -29,15 +46,22 @@ interface ReceiptParams {
   villageName: string;
   businessName: string;
   payMethod?: PaymentMethod;
+  cashAmt?: number;
+  digitalAmt?: number;
   note?: string;
   extraAmt?: number;
   remainingBal: number;
   lang?: Language;
+  receiptId?: string;
+  priorBalance?: number;
+  nextDueDate?: string;
+  supportPhone?: string;
 }
 
 /**
  * Builds a friendly, professional WhatsApp payment confirmation receipt
  * Formatted cleanly for Indian WhatsApp users with Telugu and English support.
+ * Uses frequency-aware titles (Daily / Weekly / Monthly) and deterministic Receipt ID.
  */
 export function buildWhatsAppReceiptText({
   borrower,
@@ -47,25 +71,48 @@ export function buildWhatsAppReceiptText({
   villageName,
   businessName,
   payMethod = "cash",
+  cashAmt,
+  digitalAmt,
   note = "",
   extraAmt = 0,
   remainingBal,
   lang = "te",
+  receiptId,
+  priorBalance,
+  nextDueDate,
+  supportPhone,
 }: ReceiptParams): string {
   const currentWeek = borrower.weeksPaid;
   const totalWeeks = borrower.durationWeeks || 12;
   const freqPrefix = getFrequencyShortPrefix(borrower.repaymentFreq);
   const formattedDate = formatDateIN(dateStr, lang);
   const day = getDayName(dateStr, lang);
+  const resolvedReceiptId =
+    receiptId ||
+    generateReceiptId({
+      borrowerId: borrower.id,
+      dateStr,
+      loanCycle: borrower.loanCycle,
+    });
 
+  const resolvedCash = Math.max(0, Math.round(Number(cashAmt) || 0));
+  const resolvedDigital = Math.max(0, Math.round(Number(digitalAmt) || 0));
   const payModeText =
-    payMethod === "phonepe"
+    payMethod === "split"
+      ? `నగదు ${formatCurrency(resolvedCash)} + PhonePe ${formatCurrency(resolvedDigital)}`
+      : payMethod === "phonepe"
       ? "ఫోన్‌పే (PhonePe UPI)"
       : payMethod === "online"
       ? "ఆన్‌లైన్ / బ్యాంక్ ట్రాన్స్‌ఫర్ (Online Transfer)"
       : "నగదు (Cash in Hand)";
 
   if (lang === "te") {
+    const titleTe =
+      borrower.repaymentFreq === "daily"
+        ? "రోజువారీ వాయిదా చెల్లింపు రశీదు"
+        : borrower.repaymentFreq === "monthly"
+        ? "నెలవారీ వాయిదా చెల్లింపు రశీదు"
+        : "వారం వాయిదా చెల్లింపు రశీదు";
     let statusText = "పూర్తి వాయిదా చెల్లించారు ✅";
     if (status === "short") {
       const shortfall = Math.max(borrower.weeklyDue - amtPaid, 0);
@@ -78,13 +125,17 @@ export function buildWhatsAppReceiptText({
     const lines = [
       `🙏 *${businessName}*`,
       `━━━━━━━━━━━━━━━━━━━━`,
-      `🧾 *వారం వాయిదా చెల్లింపు రశీదు*`,
+      `🧾 *${titleTe}*`,
+      `🆔 *రశీదు నెం:* ${resolvedReceiptId}`,
       ``,
       `👤 *ఖాతాదారు:* ${borrower.name}${borrower.seqNo ? ` (#${borrower.seqNo})` : ""}`,
       `📍 *గ్రామం:* ${villageName}`,
       `📅 *తేదీ:* ${day}, ${formattedDate}`,
       `📊 *వాయిదా:* ${freqPrefix} ${currentWeek} / ${totalWeeks}`,
       `💵 *వాయిదా మొత్తం:* ${formatCurrency(borrower.weeklyDue)}`,
+      ...(typeof priorBalance === "number"
+        ? [`↩️ *పాత బాకీ:* ${formatCurrency(priorBalance)}`]
+        : []),
       `✅ *చెల్లించిన మొత్తం:* ${formatCurrency(amtPaid)} (${statusText})`,
       `💳 *చెల్లింపు విధానం:* ${payModeText}`,
     ];
@@ -93,8 +144,14 @@ export function buildWhatsAppReceiptText({
       lines.push(`📝 *గమనిక:* ${note}`);
     }
 
+    lines.push(`⏳ *మిగిలిన మొత్తం బాకీ:* ${formatCurrency(remainingBal)}`);
+    if (nextDueDate) {
+      lines.push(`📆 *తదుపరి వాయిదా తేదీ:* ${formatDateIN(nextDueDate, "te")}`);
+    }
+    if (supportPhone) {
+      lines.push(`📞 *సంప్రదించండి:* ${supportPhone}`);
+    }
     lines.push(
-      `⏳ *మిగిలిన మొత్తం బాకీ:* ${formatCurrency(remainingBal)}`,
       ``,
       `ధన్యవాదాలు! మీ చెల్లింపు విజయవంతంగా నమోదైంది. 🙏`,
       `━━━━━━━━━━━━━━━━━━━━`
@@ -114,22 +171,35 @@ export function buildWhatsAppReceiptText({
   }
 
   const payModeTextEn =
-    payMethod === "phonepe"
+    payMethod === "split"
+      ? `Cash ${formatCurrency(resolvedCash)} + PhonePe ${formatCurrency(resolvedDigital)}`
+      : payMethod === "phonepe"
       ? "PhonePe UPI"
       : payMethod === "online"
       ? "Online Bank Transfer"
       : "Cash in Hand";
 
+  const titleEn =
+    borrower.repaymentFreq === "daily"
+      ? "Daily Loan Receipt"
+      : borrower.repaymentFreq === "monthly"
+      ? "Monthly Loan Receipt"
+      : "Weekly Loan EMI Receipt";
+
   const linesEn = [
     `🙏 *${businessName}*`,
     `━━━━━━━━━━━━━━━━━━━━`,
-    `🧾 *Weekly Loan EMI Receipt*`,
+    `🧾 *${titleEn}*`,
+    `🆔 *Receipt ID:* ${resolvedReceiptId}`,
     ``,
     `👤 *Borrower:* ${borrower.name}${borrower.seqNo ? ` (#${borrower.seqNo})` : ""}`,
     `📍 *Village:* ${villageName}`,
     `📅 *Date:* ${day}, ${formattedDate}`,
     `📊 *Installment:* ${freqPrefix} ${currentWeek} / ${totalWeeks}`,
     `💵 *Installment Due:* ${formatCurrency(borrower.weeklyDue)}`,
+    ...(typeof priorBalance === "number"
+      ? [`↩️ *Prior Balance:* ${formatCurrency(priorBalance)}`]
+      : []),
     `✅ *Amount Paid:* ${formatCurrency(amtPaid)} (${statusTextEn})`,
     `💳 *Payment Mode:* ${payModeTextEn}`,
   ];
@@ -138,8 +208,14 @@ export function buildWhatsAppReceiptText({
     linesEn.push(`📝 *Note:* ${note}`);
   }
 
+  linesEn.push(`⏳ *Remaining Balance:* ${formatCurrency(remainingBal)}`);
+  if (nextDueDate) {
+    linesEn.push(`📆 *Next Due Date:* ${formatDateIN(nextDueDate, "en")}`);
+  }
+  if (supportPhone) {
+    linesEn.push(`📞 *Support:* ${supportPhone}`);
+  }
   linesEn.push(
-    `⏳ *Remaining Balance:* ${formatCurrency(remainingBal)}`,
     ``,
     `Thank you! Your payment has been successfully recorded. 🙏`,
     `━━━━━━━━━━━━━━━━━━━━`

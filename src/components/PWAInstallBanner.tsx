@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Download, Smartphone, X, Share2, PlusSquare } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
+import { useDialogA11y } from '../hooks/useDialogA11y';
 import { Language } from '../types';
 
 interface PWAInstallBannerProps {
@@ -11,6 +12,7 @@ export const PWAInstallBanner: React.FC<PWAInstallBannerProps> = ({ lang = 'te' 
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [dismissed, setDismissed] = useState(false);
   const [showGuide, setShowGuide] = useState(false);
+  const guideDialogRef = useDialogA11y({ open: showGuide, onClose: () => setShowGuide(false) });
 
   // Requirement 4: Auto-dismiss install banner after 5 seconds
   useEffect(() => {
@@ -87,7 +89,18 @@ export const PWAInstallBanner: React.FC<PWAInstallBannerProps> = ({ lang = 'te' 
           className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-end sm:items-center justify-center p-4 animate-in fade-in"
           onClick={(e) => e.target === e.currentTarget && setShowGuide(false)}
         >
-          <div className="w-full max-w-sm rounded-3xl p-6 bg-white dark:bg-[#131B2E] text-slate-900 dark:text-slate-100 shadow-2xl space-y-4 border border-slate-200 dark:border-slate-800">
+          <div
+            ref={guideDialogRef}
+            role="dialog"
+            aria-modal="true"
+            aria-label={
+              isIOS
+                ? lang === 'te' ? 'ఐఫోన్‌లో ఇన్‌స్టాల్ విధానం' : 'Install on iPhone / iPad'
+                : lang === 'te' ? 'ఆండ్రాయిడ్ క్రోమ్‌లో ఇన్‌స్టాల్' : 'Install on Android Chrome'
+            }
+            tabIndex={-1}
+            className="w-full max-w-sm rounded-3xl p-6 bg-white dark:bg-[#131B2E] text-slate-900 dark:text-slate-100 shadow-2xl space-y-4 border border-slate-200 dark:border-slate-800 outline-none"
+          >
             <div className="flex items-center justify-between">
               <h3 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
                 <Smartphone className="w-5 h-5 text-amber-500" />
@@ -98,6 +111,8 @@ export const PWAInstallBanner: React.FC<PWAInstallBannerProps> = ({ lang = 'te' 
                 </span>
               </h3>
               <button
+                type="button"
+                aria-label={lang === 'te' ? 'మూసివేయి' : 'Close'}
                 onClick={() => setShowGuide(false)}
                 className="w-8 h-8 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-500 flex items-center justify-center cursor-pointer hover:bg-slate-200"
               >

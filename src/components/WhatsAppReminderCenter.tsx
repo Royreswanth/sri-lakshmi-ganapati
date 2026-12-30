@@ -26,6 +26,7 @@ import {
   isBorrowerKeypad,
   canAutoSendReminder,
 } from "../utils/whatsapp";
+import { useDialogA11y } from "../hooks/useDialogA11y";
 
 interface WhatsAppReminderCenterProps {
   data: { villages: Village[]; borrowers: Record<string, Borrower[]> };
@@ -56,6 +57,11 @@ export const WhatsAppReminderCenter: React.FC<WhatsAppReminderCenterProps> = ({
   });
 
   const [previewBorrower, setPreviewBorrower] = useState<Borrower | null>(null);
+  const centerDialogRef = useDialogA11y({ open: true, onClose });
+  const previewDialogRef = useDialogA11y({
+    open: Boolean(previewBorrower),
+    onClose: () => setPreviewBorrower(null),
+  });
   const [copied, setCopied] = useState(false);
   // Local trigger to re-render when reminders are marked as sent
   const [sentVersion, setSentVersion] = useState(0);
@@ -189,8 +195,18 @@ export const WhatsAppReminderCenter: React.FC<WhatsAppReminderCenterProps> = ({
     : "";
 
   return (
-    <div className="fixed inset-0 bg-slate-900/70 backdrop-blur-xs z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 animate-fadeIn">
-      <div className="bg-white dark:bg-[#131B2E] w-full max-w-lg rounded-t-3xl sm:rounded-3xl p-5 shadow-2xl max-h-[94vh] flex flex-col border border-slate-200 dark:border-slate-800">
+    <div
+      className="fixed inset-0 bg-slate-900/70 backdrop-blur-xs z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 animate-fadeIn"
+      onClick={(e) => e.target === e.currentTarget && onClose()}
+    >
+      <div
+        ref={centerDialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label={lang === "te" ? "వాట్సాప్ రిమైండర్ సెంటర్" : "WhatsApp Reminders"}
+        tabIndex={-1}
+        className="bg-white dark:bg-[#131B2E] w-full max-w-lg rounded-t-3xl sm:rounded-3xl p-5 shadow-2xl max-h-[94vh] flex flex-col border border-slate-200 dark:border-slate-800 outline-none"
+      >
         {/* Header */}
         <div className="flex items-center justify-between border-b border-slate-200/80 dark:border-slate-800 pb-3">
           <div className="flex items-center gap-2.5">
@@ -207,6 +223,8 @@ export const WhatsAppReminderCenter: React.FC<WhatsAppReminderCenterProps> = ({
             </div>
           </div>
           <button
+            type="button"
+            aria-label={lang === "te" ? "మూసివేయి" : "Close"}
             onClick={onClose}
             className="w-8 h-8 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-500 flex items-center justify-center hover:bg-slate-200 cursor-pointer"
           >
@@ -467,13 +485,25 @@ export const WhatsAppReminderCenter: React.FC<WhatsAppReminderCenterProps> = ({
 
       {/* Message Preview Sheet */}
       {previewBorrower && (
-        <div className="fixed inset-0 bg-black/60 z-60 flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-[#131B2E] w-full max-w-sm rounded-3xl p-5 shadow-2xl space-y-3 border border-slate-200 dark:border-slate-800">
+        <div
+          className="fixed inset-0 bg-black/60 z-60 flex items-center justify-center p-4"
+          onClick={(e) => e.target === e.currentTarget && setPreviewBorrower(null)}
+        >
+          <div
+            ref={previewDialogRef}
+            role="dialog"
+            aria-modal="true"
+            aria-label={lang === "te" ? "రిమైండర్ మెసేజ్ ప్రివ్యూ" : "Reminder Message Preview"}
+            tabIndex={-1}
+            className="bg-white dark:bg-[#131B2E] w-full max-w-sm rounded-3xl p-5 shadow-2xl space-y-3 border border-slate-200 dark:border-slate-800 outline-none"
+          >
             <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-2">
               <span className="text-xs font-black text-slate-900 dark:text-white">
                 {lang === "te" ? "రిమైండర్ మెసేజ్ ప్రివ్యూ" : "Reminder Message Preview"}
               </span>
               <button
+                type="button"
+                aria-label={lang === "te" ? "మూసివేయి" : "Close"}
                 onClick={() => setPreviewBorrower(null)}
                 className="w-7 h-7 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-500 flex items-center justify-center cursor-pointer"
               >

@@ -13,6 +13,7 @@ import {
 } from "../utils/financeUtils";
 import { buildPassbookWhatsAppText } from "../utils/exportUtils";
 import { openWhatsApp } from "../utils/whatsapp";
+import { useDialogA11y } from "../hooks/useDialogA11y";
 
 interface BorrowerPassbookModalProps {
   borrower: Borrower;
@@ -32,6 +33,7 @@ export const BorrowerPassbookModal: React.FC<BorrowerPassbookModalProps> = ({
   showToast,
 }) => {
   const t = translations[lang];
+  const dialogRef = useDialogA11y({ open: true, onClose });
   const totalReturn =
     borrower.totalReturn || borrower.weeklyDue * (borrower.durationWeeks || 12);
   const totalPaid = calculateTotalPaid(borrower);
@@ -67,7 +69,14 @@ export const BorrowerPassbookModal: React.FC<BorrowerPassbookModalProps> = ({
       className="passbook-print-backdrop fixed inset-0 bg-black/70 backdrop-blur-xs z-[70] flex items-end sm:items-center justify-center p-0 sm:p-4 animate-in fade-in"
       onClick={(e) => e.target === e.currentTarget && onClose()}
     >
-      <div className="passbook-print-surface bg-white dark:bg-[#131B2E] border border-slate-200 dark:border-slate-800 w-full max-w-xl rounded-t-3xl sm:rounded-3xl p-5 shadow-2xl max-h-[94vh] overflow-y-auto space-y-4">
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label={lang === "te" ? "ఖాతాదారుని పాస్‌బుక్" : "Borrower Passbook"}
+        tabIndex={-1}
+        className="passbook-print-surface bg-white dark:bg-[#131B2E] border border-slate-200 dark:border-slate-800 w-full max-w-xl rounded-t-3xl sm:rounded-3xl p-5 shadow-2xl max-h-[94vh] overflow-y-auto space-y-4 outline-none"
+      >
         {/* Top Modal Action Bar (hidden when printing) */}
         <div className="flex items-center justify-between gap-2 print:hidden">
           <button

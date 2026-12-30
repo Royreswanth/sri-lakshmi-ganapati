@@ -85,12 +85,15 @@ export interface BackupPayload {
   keys: Record<string, unknown>;
 }
 
-export function generateBackupPayload(): BackupPayload {
+export const CURRENT_BACKUP_SCHEMA_VERSION = 3 as const;
+
+export function generateBackupPayload(options: { includeLocalPin?: boolean } = {}): BackupPayload {
+  const { includeLocalPin = false } = options;
   const keysToBackup = [
     STORAGE_KEYS.DATA,
     STORAGE_KEYS.COLS,
     STORAGE_KEYS.EXP,
-    STORAGE_KEYS.PIN,
+    ...(includeLocalPin ? [STORAGE_KEYS.PIN] : []),
     STORAGE_KEYS.NEW_LOANS,
     STORAGE_KEYS.PERSONAL,
     STORAGE_KEYS.PROFILE,
@@ -115,9 +118,97 @@ export function generateBackupPayload(): BackupPayload {
 
   return {
     app: "LineBookPro",
-    version: 3,
+    version: CURRENT_BACKUP_SCHEMA_VERSION,
     exportedAt: new Date().toISOString(),
-    keys: backupData
+    keys: backupData,
+  };
+}
+
+export interface BackupValidationPreview {
+  valid: boolean;
+  error?: string;
+  schemaVersion?: number;
+  villagesCount: number;
+  borrowersCount: number;
+  collectionsCount: number;
+  expensesCount: number;
+  hasLegacyPinField: boolean;
+  warnings: string[];
+}
+
+/**
+ * Dry-run validator executed before restoring any JSON / cloud / decrypted backup.
+ * Rejects unsupported future schema versions and malformed structures without mutating storage.
+ */
+export function validateBackupPayload(payload: any): BackupValidationPreview {
+  const emptyCounts = {
+    villagesCount: 0,
+    borrowersCount: 0,
+    collectionsCount: 0,
+    expensesCount: 0,
+    hasLegacyPinField: false,
+    warnings: [] as string[],
+  };
+
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    return { valid: false, error: "Invalid backup file: not a JSON object", ...emptyCounts };
+  }
+
+  if (
+    typeof payload.version === "number" &&
+    payload.version > CURRENT_BACKUP_SCHEMA_VERSION
+  ) {
+    return {
+      valid: false,
+      schemaVersion: payload.version,
+      error: `Unsupported future backup version (v${payload.version}). Please update LineBook Pro first.`,
+      ...emptyCounts,
+    };
+  }
+
+  const keys = payload.keys || payload.data || payload;
+  const coreData = keys?.[STORAGE_KEYS.DATA];
+  if (!coreData || typeof coreData !== "object" || Array.isArray(coreData)) {
+    return {
+      valid: false,
+      error: "Backup missing valid core data (slg_data)",
+      ...emptyCounts,
+    };
+  }
+
+  const villages = Array.isArray(coreData.villages) ? coreData.villages : [];
+  const borrowersMap =
+    coreData.borrowers && typeof coreData.borrowers === "object" && !Array.isArray(coreData.borrowers)
+      ? coreData.borrowers
+      : {};
+  const borrowersCount = Object.values(borrowersMap).flat().length;
+  const collectionsCount =
+    keys?.[STORAGE_KEYS.COLS] && typeof keys[STORAGE_KEYS.COLS] === "object"
+      ? Object.keys(keys[STORAGE_KEYS.COLS]).length
+      : 0;
+  const expensesCount = Array.isArray(keys?.[STORAGE_KEYS.EXP])
+    ? keys[STORAGE_KEYS.EXP].length
+    : 0;
+  const hasLegacyPinField = STORAGE_KEYS.PIN in keys && keys[STORAGE_KEYS.PIN] !== undefined;
+  const warnings: string[] = [];
+  if (hasLegacyPinField) {
+    warnings.push("Backup includes a legacy device PIN field which will be skipped for security.");
+  }
+  if (villages.length > 500 || expensesCount > 5000) {
+    warnings.push(
+      `Large book (${villages.length} villages, ${expensesCount} expenses) exceeds single-document cloud snapshot limits.`
+    );
+  }
+
+  return {
+    valid: true,
+    schemaVersion: typeof payload.version === "number" ? payload.version : undefined,
+    villagesCount: villages.length,
+    borrowersCount,
+    collectionsCount,
+    expensesCount,
+    hasLegacyPinField,
+    warnings,
   };
 }
 
@@ -151,36 +242,31 @@ export async function shareBackupFile(payload: BackupPayload): Promise<boolean> 
 }
 
 export function restoreBackupPayload(payload: any): { success: boolean; message: string; borrowerCount?: number } {
-  if (!payload || typeof payload !== "object") {
-    return { success: false, message: "Invalid backup file: not a JSON object" };
+  const preview = validateBackupPayload(payload);
+  if (!preview.valid) {
+    return { success: false, message: preview.error || "Invalid backup file." };
   }
 
   const keys = payload.keys || payload.data || payload;
-  const coreData = keys?.[STORAGE_KEYS.DATA];
-
-  if (!coreData || typeof coreData !== "object" || Array.isArray(coreData)) {
-    return { success: false, message: "Backup missing valid core data (slg_data)" };
-  }
 
   try {
     const safetySnapshot = generateBackupPayload();
     localStorage.setItem("slg_safety_pre_restore", JSON.stringify(safetySnapshot));
 
     for (const [k, v] of Object.entries(keys)) {
+      if (k === STORAGE_KEYS.PIN || k === "slg_bio_cred_id") {
+        // Never overwrite device lock credentials from an imported backup file
+        continue;
+      }
       if (k.startsWith("slg_") && v !== undefined) {
         localStorage.setItem(k, JSON.stringify(v));
       }
     }
 
-    const restoredData = keys[STORAGE_KEYS.DATA] as any;
-    const borrowerTotal = restoredData?.borrowers
-      ? Object.values(restoredData.borrowers).flat().length
-      : 0;
-
     return {
       success: true,
-      message: `Restore successful! Loaded data with ${borrowerTotal} borrowers.`,
-      borrowerCount: borrowerTotal
+      message: `Restore successful! Loaded data with ${preview.borrowersCount} borrowers.`,
+      borrowerCount: preview.borrowersCount,
     };
   } catch (err: any) {
     return { success: false, message: `Restore error: ${err?.message || "Unknown error"}` };

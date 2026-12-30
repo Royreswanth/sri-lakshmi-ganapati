@@ -64,7 +64,10 @@ export const BottomTabBar: React.FC<BottomTabBarProps> = ({
 
   return (
     <div className="fixed bottom-3 left-1/2 -translate-x-1/2 w-[92%] max-w-md z-30 select-none print:hidden">
-      <nav className="rounded-full px-2 py-2 flex items-center justify-between backdrop-blur-md bg-white/95 dark:bg-[#131B2E]/95 border border-slate-200/80 dark:border-slate-800 shadow-xl shadow-slate-900/10 dark:shadow-black/60 transition-colors">
+      <nav
+        aria-label={lang === "te" ? "ప్రధాన నావిగేషన్" : "Primary Navigation"}
+        className="rounded-full px-2 py-2 flex items-center justify-between backdrop-blur-md bg-white/95 dark:bg-[#131B2E]/95 border border-slate-200/80 dark:border-slate-800 shadow-xl shadow-slate-900/10 dark:shadow-black/60 transition-colors"
+      >
         {tabs.map((tab) => {
           const isActive = selected === tab.id;
           const label = lang === "te" ? tab.labelTe : tab.labelEn;
@@ -74,9 +77,10 @@ export const BottomTabBar: React.FC<BottomTabBarProps> = ({
               key={tab.id}
               type="button"
               aria-label={label}
+              aria-current={isActive ? "page" : undefined}
               title={label}
               onClick={() => onSelectTab(tab.id)}
-              className={`flex items-center gap-1.5 py-2 px-3 rounded-full transition-all duration-200 cursor-pointer ${
+              className={`min-h-[44px] min-w-[44px] flex items-center justify-center gap-1.5 py-2 px-3 rounded-full transition-all duration-200 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-500 ${
                 isActive
                   ? "bg-[#1E3A8A] text-white shadow-md shadow-blue-900/40 scale-102"
                   : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"

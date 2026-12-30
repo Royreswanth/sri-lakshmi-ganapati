@@ -240,6 +240,8 @@ export interface SubscriptionAccessEvaluation {
   expiresAt?: string;
   daysRemaining?: number;
   isOwner?: boolean;
+  /** True on ordinary subscription expiry: owners may read and export their records, distinct from revoked/suspended accounts. */
+  readOnly?: boolean;
 }
 
 export function calculateDaysRemaining(
@@ -330,9 +332,10 @@ export function evaluateSubscriptionAccess(params: {
       allowed: false,
       reason: "expired",
       plan: profile.subscriptionPlan,
-      planLabel: "Expired",
+      planLabel: "Expired (Read-Only Export)",
       expiresAt: profile.subscriptionExpiresAt,
       daysRemaining: 0,
+      readOnly: true,
     };
   }
 

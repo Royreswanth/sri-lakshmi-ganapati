@@ -19,11 +19,14 @@ import {
   MapPin,
   Briefcase,
   Edit3,
+  FileSpreadsheet,
 } from "lucide-react";
 import { BorrowerPassbookModal } from "./BorrowerPassbookModal";
 import { BorrowerCalendarModal } from "./BorrowerCalendarModal";
+import { BorrowerImportModal } from "./BorrowerImportModal";
 import { DateInputIN } from "./DateInputIN";
 import { compressBorrowerPhoto } from "../utils/imageUtils";
+import { useDialogA11y } from "../hooks/useDialogA11y";
 import {
   Borrower,
   Village,
@@ -125,6 +128,7 @@ export const BorrowersTab: React.FC<BorrowersTabProps> = ({
 
   // Early Settlement Modal state
   const [passbookModal, setPassbookModal] = useState(false);
+  const [importModalOpen, setImportModalOpen] = useState(false);
   const [settleModal, setSettleModal] = useState(false);
   const [settleCashAmt, setSettleCashAmt] = useState("");
   const [settleDiscountAmt, setSettleDiscountAmt] = useState("0");
@@ -133,6 +137,22 @@ export const BorrowersTab: React.FC<BorrowersTabProps> = ({
 
   // Top-Up / Renewal Modal state
   const [renewModal, setRenewModal] = useState(false);
+  const detailDialogRef = useDialogA11y({
+    open: Boolean(selectedBorrower),
+    onClose: () => setSelectedBorrower(null),
+  });
+  const settleDialogRef = useDialogA11y({
+    open: settleModal && Boolean(selectedBorrower),
+    onClose: () => setSettleModal(false),
+  });
+  const renewDialogRef = useDialogA11y({
+    open: renewModal && Boolean(selectedBorrower),
+    onClose: () => setRenewModal(false),
+  });
+  const profileEditDialogRef = useDialogA11y({
+    open: profileEditModal && Boolean(selectedBorrower),
+    onClose: () => setProfileEditModal(false),
+  });
   const [renewForm, setRenewForm] = useState({
     repaymentFreq: "weekly" as RepaymentFrequency,
     loanAmt: "10000",
@@ -607,16 +627,23 @@ export const BorrowersTab: React.FC<BorrowersTabProps> = ({
         ))}
       </div>
 
-      <div className="flex items-center justify-between text-xs text-slate-600 dark:text-slate-400 font-medium px-1 tabular-nums">
+      <div className="flex items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400 font-medium px-1 tabular-nums">
         <span>
           {filtered.length} {t.borrowers}{" "}
           {search ? (lang === "te" ? "కనిపించాయి" : "found") : lang === "te" ? "మొత్తం" : "total"}
+          {villageGroups.length > 0 &&
+            ` · ${villageGroups.length} ${
+              lang === "te" ? "గ్రామాలు" : villageGroups.length === 1 ? "village" : "villages"
+            }`}
         </span>
-        {villageGroups.length > 0 && (
-          <span>
-            {villageGroups.length} {lang === "te" ? "గ్రామాలు" : villageGroups.length === 1 ? "village" : "villages"}
-          </span>
-        )}
+        <button
+          type="button"
+          onClick={() => setImportModalOpen(true)}
+          className="min-h-[36px] px-3 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 font-bold text-[11px] inline-flex items-center gap-1.5 cursor-pointer hover:bg-emerald-100 dark:hover:bg-emerald-950/60 shrink-0"
+        >
+          <FileSpreadsheet className="w-3.5 h-3.5" />
+          <span>{lang === "te" ? "CSV దిగుమతి" : "Import CSV"}</span>
+        </button>
       </div>
 
       {filtered.length === 0 ? (
@@ -851,14 +878,22 @@ export const BorrowersTab: React.FC<BorrowersTabProps> = ({
           className="fixed inset-0 bg-black/60 backdrop-blur-xs z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 animate-in fade-in"
           onClick={(e) => e.target === e.currentTarget && setSelectedBorrower(null)}
         >
-          <div className="bg-white dark:bg-[#131B2E] border border-slate-200 dark:border-slate-800 w-full max-w-md rounded-t-3xl sm:rounded-3xl p-5 shadow-2xl max-h-[92vh] overflow-y-auto space-y-4">
+          <div
+            ref={detailDialogRef}
+            role="dialog"
+            aria-modal="true"
+            aria-label={selectedBorrower.borrower.name}
+            tabIndex={-1}
+            className="bg-white dark:bg-[#131B2E] border border-slate-200 dark:border-slate-800 w-full max-w-md rounded-t-3xl sm:rounded-3xl p-5 shadow-2xl max-h-[92vh] overflow-y-auto space-y-4 outline-none"
+          >
             {/* Top Bar */}
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-3 min-w-0">
                 <button
+                  type="button"
+                  aria-label={lang === "te" ? "మూసివేయి" : "Close details"}
                   onClick={() => setSelectedBorrower(null)}
                   className="w-11 h-11 rounded-full neu-circle-btn flex items-center justify-center text-slate-800 dark:text-slate-100 cursor-pointer shrink-0"
-                  aria-label="Close details"
                 >
                   <ArrowLeft className="w-5 h-5" />
                 </button>
@@ -1437,7 +1472,14 @@ export const BorrowersTab: React.FC<BorrowersTabProps> = ({
           className="fixed inset-0 bg-black/70 backdrop-blur-xs z-[60] flex items-end sm:items-center justify-center p-0 sm:p-4"
           onClick={(e) => e.target === e.currentTarget && setSettleModal(false)}
         >
-          <div className="bg-white dark:bg-[#131B2E] border border-slate-200 dark:border-slate-800 w-full max-w-sm rounded-t-3xl sm:rounded-3xl p-5 shadow-2xl space-y-3">
+          <div
+            ref={settleDialogRef}
+            role="dialog"
+            aria-modal="true"
+            aria-label={t.settleEarly}
+            tabIndex={-1}
+            className="bg-white dark:bg-[#131B2E] border border-slate-200 dark:border-slate-800 w-full max-w-sm rounded-t-3xl sm:rounded-3xl p-5 shadow-2xl space-y-3 outline-none"
+          >
             <h3 className="text-base font-black text-slate-900 dark:text-slate-100">
               🏁 {t.settleEarly}
             </h3>
@@ -1543,7 +1585,14 @@ export const BorrowersTab: React.FC<BorrowersTabProps> = ({
           className="fixed inset-0 bg-black/70 backdrop-blur-xs z-[60] flex items-end sm:items-center justify-center p-0 sm:p-4"
           onClick={(e) => e.target === e.currentTarget && setRenewModal(false)}
         >
-          <div className="bg-white dark:bg-[#131B2E] border border-slate-200 dark:border-slate-800 w-full max-w-sm rounded-t-3xl sm:rounded-3xl p-5 shadow-2xl max-h-[92vh] overflow-y-auto space-y-3">
+          <div
+            ref={renewDialogRef}
+            role="dialog"
+            aria-modal="true"
+            aria-label={t.renewLoan}
+            tabIndex={-1}
+            className="bg-white dark:bg-[#131B2E] border border-slate-200 dark:border-slate-800 w-full max-w-sm rounded-t-3xl sm:rounded-3xl p-5 shadow-2xl max-h-[92vh] overflow-y-auto space-y-3 outline-none"
+          >
             <h3 className="text-base font-black text-slate-900 dark:text-slate-100">
               🔄 {t.renewLoan} — {selectedBorrower.borrower.name}
             </h3>
@@ -1767,13 +1816,21 @@ export const BorrowersTab: React.FC<BorrowersTabProps> = ({
         className="fixed inset-0 bg-black/70 backdrop-blur-xs z-[65] flex items-end sm:items-center justify-center p-0 sm:p-4"
         onClick={(e) => e.target === e.currentTarget && setProfileEditModal(false)}
       >
-        <div className="bg-white dark:bg-[#131B2E] border border-slate-200 dark:border-slate-800 w-full max-w-sm rounded-t-3xl sm:rounded-3xl p-5 shadow-2xl max-h-[92vh] overflow-y-auto space-y-3">
+        <div
+          ref={profileEditDialogRef}
+          role="dialog"
+          aria-modal="true"
+          aria-label={lang === "te" ? "ఖాతాదారు ప్రొఫైల్ సవరణ" : "Edit Borrower Profile"}
+          tabIndex={-1}
+          className="bg-white dark:bg-[#131B2E] border border-slate-200 dark:border-slate-800 w-full max-w-sm rounded-t-3xl sm:rounded-3xl p-5 shadow-2xl max-h-[92vh] overflow-y-auto space-y-3 outline-none"
+        >
           <div className="flex items-center justify-between">
             <h3 className="text-base font-black text-slate-900 dark:text-white">
               👤 {lang === "te" ? "ఖాతాదారు ప్రొఫైల్ సవరణ" : "Edit Borrower Profile"}
             </h3>
             <button
               type="button"
+              aria-label={lang === "te" ? "మూసివేయి" : "Close"}
               onClick={() => setProfileEditModal(false)}
               className="w-8 h-8 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 flex items-center justify-center cursor-pointer"
             >
@@ -2024,6 +2081,17 @@ export const BorrowersTab: React.FC<BorrowersTabProps> = ({
         onClose={() => setCalendarBorrower(null)}
       />
     )}
+
+    {/* Bilingual CSV / Excel Borrower Import Wizard (Phase 6) */}
+    <BorrowerImportModal
+      open={importModalOpen}
+      onClose={() => setImportModalOpen(false)}
+      existingData={data}
+      onImportComplete={(nextData) => onUpdateData(nextData)}
+      defaultDay={profile.lineDays?.[0] || "Monday"}
+      lang={lang}
+      showToast={showToast}
+    />
     </>
   );
 };

@@ -10,6 +10,7 @@ import {
   where,
   limit,
   deleteDoc,
+  updateDoc,
   writeBatch,
   serverTimestamp,
 } from "firebase/firestore";
@@ -42,10 +43,19 @@ import {
   PaidOrFreePlanId,
   computeExpiryForPlan,
   generateActivationKey,
+  getOrCreateDeviceId,
   isOwnerAdminEmail,
   normalizeDeviceId,
 } from "../utils/licenseUtils";
 import { isNativeAndroidApk } from "../utils/platformUtils";
+import {
+  BackupChunkRecord,
+  ChunkedBackupManifest,
+  buildChunkedBackup,
+  uploadChunkedBackupWithAdapter,
+  verifyAndReassembleChunkedBackup,
+} from "../utils/chunkedBackup";
+import { getBrowserLedgerRepository } from "../utils/ledgerRepository";
 
 // Initialize Firebase App Singleton using exact provisioned config & firestoreDatabaseId
 const app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApp();
@@ -479,6 +489,191 @@ export async function checkAndAutoBackup(force = false): Promise<void> {
     }
   } catch (e) {
     console.warn("Background auto-backup skipped:", e);
+  }
+}
+
+// ── CHUNKED CLOUD BACKUP (Scales beyond 1 MiB / 500 villages / 5,000 expenses) ──
+
+/**
+ * Uploads a sanitized ledger backup as immutable native Firestore chunks under
+ * `/users/{uid}/backup_manifests/{backupId}/chunks/{chunkId}`, publishing the manifest
+ * with `status: "complete"` LAST so interrupted uploads can never corrupt restores.
+ * Note: requires staging/owner-approved Firestore rules covering `backup_manifests`.
+ */
+export async function uploadChunkedCloudBackup(isAuto = false): Promise<{
+  success: boolean;
+  needsAuth?: boolean;
+  message: string;
+  manifest?: ChunkedBackupManifest;
+}> {
+  const currentUser = auth.currentUser;
+  if (!currentUser || !currentUser.emailVerified) {
+    return {
+      success: false,
+      needsAuth: true,
+      message: "Sign in with Google to enable Chunked Cloud Vault sync.",
+    };
+  }
+
+  const uid = currentUser.uid;
+  const profile = DB.get<any>(STORAGE_KEYS.PROFILE, {});
+  const businessName = clipString(
+    profile.businessName,
+    BLUEPRINT_LIMITS.BUSINESS_NAME_MAX,
+    "LineBook Pro"
+  );
+  const deviceId = getOrCreateDeviceId();
+
+  try {
+    const payload = generateBackupPayload();
+    const bundle = await buildChunkedBackup({
+      payload,
+      ownerId: uid,
+      businessName,
+      deviceId,
+      auto: isAuto,
+    });
+
+    const adapter = {
+      writeManifest: async (
+        manifest: ChunkedBackupManifest,
+        phase: "create" | "transition" = "create"
+      ) => {
+        const ref = doc(db, "users", uid, "backup_manifests", manifest.backupId);
+        if (phase === "transition") {
+          await updateDoc(ref, {
+            status: manifest.status,
+            updatedAt: serverTimestamp(),
+          });
+          return;
+        }
+        const batch = writeBatch(db);
+        batch.set(ref, {
+          ...manifest,
+          ownerId: uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        await batch.commit();
+      },
+      writeChunk: async (backupId: string, chunk: BackupChunkRecord) => {
+        const ref = doc(
+          db,
+          "users",
+          uid,
+          "backup_manifests",
+          backupId,
+          "chunks",
+          chunk.chunkId
+        );
+        const batch = writeBatch(db);
+        batch.set(ref, {
+          ...chunk,
+          ownerId: uid,
+          createdAt: serverTimestamp(),
+        });
+        await batch.commit();
+      },
+      readManifest: async (backupId: string) => {
+        const snap = await getDoc(doc(db, "users", uid, "backup_manifests", backupId));
+        return snap.exists() ? (snap.data() as ChunkedBackupManifest) : null;
+      },
+      readChunks: async (backupId: string) => {
+        const colRef = collection(db, "users", uid, "backup_manifests", backupId, "chunks");
+        const snap = await getDocs(query(colRef, where("ownerId", "==", uid), limit(500)));
+        const out: BackupChunkRecord[] = [];
+        snap.forEach((d) => out.push(d.data() as BackupChunkRecord));
+        return out;
+      },
+    };
+
+    const completed = await uploadChunkedBackupWithAdapter(bundle, adapter);
+    localStorage.setItem("slg_last_cloud_backup", completed.exportedAt);
+
+    return {
+      success: true,
+      manifest: completed,
+      message: `Chunked backup verified (${completed.chunkCount} chunks) ✓`,
+    };
+  } catch (error: any) {
+    const rawMsg = error?.message || "Chunked cloud backup failed.";
+    const needsRulesDeploy =
+      rawMsg.includes("Missing or insufficient permissions") ||
+      rawMsg.includes("PERMISSION_DENIED");
+    return {
+      success: false,
+      message: needsRulesDeploy
+        ? "Chunked cloud backup rules (backup_manifests) are not yet deployed on this Firebase project. Use Encrypted File Backup or single-doc sync until rules are approved."
+        : rawMsg,
+    };
+  }
+}
+
+export async function getChunkedBackupsList(): Promise<ChunkedBackupManifest[]> {
+  const currentUser = auth.currentUser;
+  if (!currentUser || !currentUser.emailVerified) return [];
+  const uid = currentUser.uid;
+  try {
+    const q = query(
+      collection(db, "users", uid, "backup_manifests"),
+      where("ownerId", "==", uid),
+      limit(30)
+    );
+    const snap = await getDocs(q);
+    const list: ChunkedBackupManifest[] = [];
+    snap.forEach((d) => list.push(d.data() as ChunkedBackupManifest));
+    return list.sort((a, b) => (b.exportedAt || "").localeCompare(a.exportedAt || ""));
+  } catch {
+    // Gracefully return empty if chunked backup rules are not yet enabled in production
+    return [];
+  }
+}
+
+export async function restoreFromChunkedCloudBackup(
+  manifest: ChunkedBackupManifest
+): Promise<{ success: boolean; message: string; elapsedMs?: number }> {
+  const currentUser = auth.currentUser;
+  if (!currentUser || !currentUser.emailVerified) {
+    return { success: false, message: "Sign in with Google to restore a chunked backup." };
+  }
+  const uid = currentUser.uid;
+  try {
+    const colRef = collection(
+      db,
+      "users",
+      uid,
+      "backup_manifests",
+      manifest.backupId,
+      "chunks"
+    );
+    const snap = await getDocs(query(colRef, where("ownerId", "==", uid), limit(500)));
+    const chunks: BackupChunkRecord[] = [];
+    snap.forEach((d) => chunks.push(d.data() as BackupChunkRecord));
+
+    const verified = await verifyAndReassembleChunkedBackup(manifest, chunks);
+    const repo = getBrowserLedgerRepository();
+    const ns = {
+      businessId: "default_biz",
+      userId: uid,
+      deviceId: getOrCreateDeviceId(),
+    };
+    const staged = await repo.stageAndVerifyRestore({ ns, payload: verified.payload });
+    await repo.commitStagedRestore({
+      ns,
+      stagingId: staged.stagingId,
+      reason: `Verified chunked restore ${manifest.backupId}`,
+    });
+
+    const res = restoreBackupPayload(verified.payload);
+    if (res.success) {
+      localStorage.setItem("slg_last_cloud_backup", manifest.exportedAt);
+    }
+    return { ...res, elapsedMs: verified.elapsedMs };
+  } catch (error: any) {
+    return {
+      success: false,
+      message: error?.message || "Chunked restore verification failed.",
+    };
   }
 }
 

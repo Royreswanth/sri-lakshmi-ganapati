@@ -47,6 +47,109 @@ export function calculateInstallmentDueFromTotal(
 }
 
 /**
+ * Integer paise conversion helpers to prevent IEEE-754 float drift inside domain logic.
+ */
+export const DEFAULT_CURRENCY = "INR" as const;
+export const DEFAULT_ROUNDING_POLICY = "whole_rupee_ceil_final_adjusted" as const;
+
+export function rupeesToPaise(rupees: number): number {
+  const n = Number(rupees);
+  if (!Number.isFinite(n)) return 0;
+  return Math.round(n * 100);
+}
+
+export function paiseToRupees(paise: number): number {
+  const n = Number(paise);
+  if (!Number.isFinite(n)) return 0;
+  return Math.round(n) / 100;
+}
+
+export interface InstallmentPlanBreakdown {
+  currency: "INR";
+  roundingPolicy: typeof DEFAULT_ROUNDING_POLICY;
+  principal: number;
+  principalPaise: number;
+  interestAmount: number;
+  interestPaise: number;
+  totalRepayable: number;
+  totalRepayablePaise: number;
+  regularInstallment: number;
+  regularCount: number;
+  finalInstallment: number;
+  installments: number[];
+}
+
+/**
+ * Exact whole-rupee installment allocation with adjusted final installment:
+ * e.g. ₹50,000 + 12% flat over 6 = ₹56,000 total -> [9334, 9334, 9334, 9334, 9334, 9330]
+ * Guarantees sum(installments) === totalRepayable with zero overcharge.
+ */
+export function buildExactInstallmentPlan(params: {
+  principal: number;
+  flatInterestPct: number;
+  periods: number;
+}): InstallmentPlanBreakdown {
+  const principal = Math.max(0, Math.round(Number(params.principal) || 0));
+  const periods = Math.max(1, Math.round(Number(params.periods) || 1));
+  const ratePct = Math.max(0, Number(params.flatInterestPct) || 0);
+  const principalPaise = rupeesToPaise(principal);
+  const interestPaise = Math.round((principalPaise * ratePct) / 100);
+  const interestAmount = Math.round(interestPaise / 100);
+  const totalRepayable = principal + interestAmount;
+  const totalRepayablePaise = rupeesToPaise(totalRepayable);
+
+  if (totalRepayable <= 0 || periods === 1) {
+    return {
+      currency: DEFAULT_CURRENCY,
+      roundingPolicy: DEFAULT_ROUNDING_POLICY,
+      principal,
+      principalPaise,
+      interestAmount,
+      interestPaise,
+      totalRepayable,
+      totalRepayablePaise,
+      regularInstallment: totalRepayable,
+      regularCount: 1,
+      finalInstallment: totalRepayable,
+      installments: [totalRepayable],
+    };
+  }
+
+  const regularInstallment = Math.ceil(totalRepayable / periods);
+  const regularCount = Math.max(0, periods - 1);
+  const priorSum = regularInstallment * regularCount;
+  const finalInstallment = Math.max(0, totalRepayable - priorSum);
+
+  // If ceil over-allocated before the last installment (rare very-small-total case), balance cleanly
+  const installments: number[] = [];
+  let remaining = totalRepayable;
+  for (let i = 0; i < periods; i++) {
+    if (i === periods - 1) {
+      installments.push(Math.max(0, remaining));
+    } else {
+      const due = Math.min(regularInstallment, Math.max(0, remaining));
+      installments.push(due);
+      remaining -= due;
+    }
+  }
+
+  return {
+    currency: DEFAULT_CURRENCY,
+    roundingPolicy: DEFAULT_ROUNDING_POLICY,
+    principal,
+    principalPaise,
+    interestAmount,
+    interestPaise,
+    totalRepayable,
+    totalRepayablePaise,
+    regularInstallment,
+    regularCount,
+    finalInstallment,
+    installments,
+  };
+}
+
+/**
  * Computes implied flat interest % silently from principal and total repayable amount.
  */
 export function computeImpliedInterestPct(
@@ -598,6 +701,9 @@ export interface LoanCalculationResult {
   totalRepayable: number;
   netProfit: number;
   roiPct: number;
+  /** Accurate label: simple annualized ROI (NOT true reducing-balance APR). */
+  simpleAnnualizedRoiPct: number;
+  /** @deprecated Kept for backwards compatibility. Use `simpleAnnualizedRoiPct`. */
   annualizedAprPct: number;
 }
 
@@ -657,6 +763,7 @@ export function calculateLoanBreakdown(input: LoanCalculationInput): LoanCalcula
     totalRepayable,
     netProfit,
     roiPct,
+    simpleAnnualizedRoiPct: annualizedAprPct,
     annualizedAprPct,
   };
 }
@@ -682,17 +789,7 @@ export function buildLoanSchedulePreview(
   const rows: SchedulePreviewRow[] = [];
 
   for (let i = 1; i <= count; i++) {
-    const dt = new Date(base);
-    if (freq === "daily") {
-      dt.setDate(base.getDate() + i);
-    } else if (freq === "monthly") {
-      dt.setMonth(base.getMonth() + i);
-    } else {
-      dt.setDate(base.getDate() + i * 7);
-    }
-    const iso = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(
-      dt.getDate()
-    ).padStart(2, "0")}`;
+    const iso = stepPeriodIso(startDateStr, i, freq);
     const cumulativePaid = installmentDue * i;
     rows.push({
       installmentNumber: i,
@@ -756,6 +853,8 @@ export function applyCollectionEntriesIdempotently(
       amtPaid: Number(e.amtPaid) || 0,
       note: e.note || "",
       payMethod: e.payMethod || "cash",
+      cashAmt: e.payMethod === "split" ? Number(e.cashAmt) || 0 : undefined,
+      digitalAmt: e.payMethod === "split" ? Number(e.digitalAmt) || 0 : undefined,
       extraAmt: e.extraAmt ? Number(e.extraAmt) : undefined,
     };
 
@@ -862,7 +961,11 @@ function computeRawDayFlows(dateStr: string, sources: CashbookDataSources): DayF
         if (e.status === "skip") continue;
         const amt = Number(e.amtPaid) || 0;
         if (amt <= 0) continue;
-        if (e.payMethod === "phonepe") {
+        if (e.payMethod === "split") {
+          const split = resolvePaymentSplit(e);
+          vCash += split.cashAmt;
+          vPhonePe += split.digitalAmt;
+        } else if (e.payMethod === "phonepe") {
           vPhonePe += amt;
         } else if (e.payMethod === "online") {
           vOnline += amt;
@@ -1012,18 +1115,31 @@ function addDaysToIso(isoDate: string, days: number): string {
   ).padStart(2, "0")}`;
 }
 
-function addMonthsToIso(isoDate: string, months: number): string {
+/**
+ * Adds months to an ISO anchor date while clamping month-end days cleanly:
+ * Jan 31 + 1 month -> Feb 28 (or Feb 29 in leap year)
+ * Jan 31 + 2 months -> Mar 31 (preserves the anchor day instead of drifting to Mar 3)
+ */
+export function addMonthsAnchoredIso(isoDate: string, months: number): string {
   const [y, m, d] = isoDate.split("-").map(Number);
   if (!y || !m || !d) return isoDate;
-  const dt = new Date(y, m - 1 + months, d, 12, 0, 0);
-  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(
-    dt.getDate()
+  const totalMonths = y * 12 + (m - 1) + months;
+  const targetYear = Math.floor(totalMonths / 12);
+  const targetMonthIdx = ((totalMonths % 12) + 12) % 12;
+  const lastDayOfTargetMonth = new Date(Date.UTC(targetYear, targetMonthIdx + 1, 0)).getUTCDate();
+  const clampedDay = Math.min(d, lastDayOfTargetMonth);
+  return `${String(targetYear).padStart(4, "0")}-${String(targetMonthIdx + 1).padStart(2, "0")}-${String(
+    clampedDay
   ).padStart(2, "0")}`;
+}
+
+function addMonthsToIso(isoDate: string, months: number): string {
+  return addMonthsAnchoredIso(isoDate, months);
 }
 
 function stepPeriodIso(baseIso: string, periodOffset: number, freq: RepaymentFrequency): string {
   if (freq === "daily") return addDaysToIso(baseIso, periodOffset);
-  if (freq === "monthly") return addMonthsToIso(baseIso, periodOffset);
+  if (freq === "monthly") return addMonthsAnchoredIso(baseIso, periodOffset);
   return addDaysToIso(baseIso, periodOffset * 7);
 }
 
@@ -1679,5 +1795,297 @@ export function buildRecordBookReport(params: {
     },
   };
 }
+
+export interface AgentCashVarianceResult {
+  expectedCash: number;
+  countedCash: number;
+  difference: number; // counted - expected (negative = shortage)
+  shortage: number;
+  excess: number;
+  status: "matched" | "shortage" | "excess";
+  note: string;
+}
+
+/**
+ * Reconciles physical agent cash count against expected cash.
+ * NEVER silently creates an expense when a shortage occurs — keeps variance visible until reviewed.
+ */
+export function reconcileAgentCashCount(params: {
+  expectedCash: number;
+  countedCash: number;
+  note?: string;
+}): AgentCashVarianceResult {
+  const expectedCash = Math.round(Number(params.expectedCash) || 0);
+  const countedCash = Math.round(Number(params.countedCash) || 0);
+  const difference = countedCash - expectedCash;
+  const shortage = difference < 0 ? Math.abs(difference) : 0;
+  const excess = difference > 0 ? difference : 0;
+  const status: AgentCashVarianceResult["status"] =
+    difference === 0 ? "matched" : difference < 0 ? "shortage" : "excess";
+  return {
+    expectedCash,
+    countedCash,
+    difference,
+    shortage,
+    excess,
+    status,
+    note: (params.note || "").trim(),
+  };
+}
+
+export interface DiscrepancyItem {
+  severity: "error" | "warning" | "info";
+  code: string;
+  entityType: "village" | "borrower" | "collection" | "expense" | "capacity";
+  entityId: string;
+  message: string;
+}
+
+export interface LedgerDiscrepancyReport {
+  checkedAt: string;
+  villagesCount: number;
+  borrowersCount: number;
+  collectionsCount: number;
+  expensesCount: number;
+  exceedsSingleDocCapacity: boolean;
+  errorCount: number;
+  warningCount: number;
+  issues: DiscrepancyItem[];
+}
+
+/**
+ * Runs a read-only discrepancy audit over an existing book before migration or backup.
+ * Never mutates user records.
+ */
+export function buildLedgerDiscrepancyReport(params: {
+  villages: Village[];
+  borrowers: Record<string, Borrower[]>;
+  collections: Record<string, CollectionRecord>;
+  expenses: ExpenseItem[];
+  limits?: { maxVillages?: number; maxExpenses?: number; maxBorrowers?: number };
+}): LedgerDiscrepancyReport {
+  const { villages = [], borrowers = {}, collections = {}, expenses = [] } = params;
+  const maxVillages = params.limits?.maxVillages ?? 500;
+  const maxExpenses = params.limits?.maxExpenses ?? 5000;
+  const maxBorrowers = params.limits?.maxBorrowers ?? 5000;
+
+  const issues: DiscrepancyItem[] = [];
+  const seenVillageIds = new Set<string>();
+  const seenBorrowerIds = new Set<string>();
+  let borrowersCount = 0;
+
+  for (const v of villages) {
+    if (!v.id || seenVillageIds.has(v.id)) {
+      issues.push({
+        severity: "error",
+        code: "DUPLICATE_OR_MISSING_VILLAGE_ID",
+        entityType: "village",
+        entityId: v.id || "(missing)",
+        message: `Village "${v.name}" has a missing or duplicate ID.`,
+      });
+    }
+    seenVillageIds.add(v.id);
+
+    const list = borrowers[v.id] || [];
+    for (const b of list) {
+      borrowersCount++;
+      if (!b.id || seenBorrowerIds.has(b.id)) {
+        issues.push({
+          severity: "error",
+          code: "DUPLICATE_OR_MISSING_BORROWER_ID",
+          entityType: "borrower",
+          entityId: b.id || "(missing)",
+          message: `Borrower "${b.name}" in "${v.name}" has a missing or duplicate ID.`,
+        });
+      }
+      seenBorrowerIds.add(b.id);
+
+      if (!Number.isFinite(Number(b.totalReturn)) || (Number(b.totalReturn) || 0) <= 0) {
+        issues.push({
+          severity: "warning",
+          code: "MISSING_CONTRACT_TOTAL",
+          entityType: "borrower",
+          entityId: b.id,
+          message: `Borrower "${b.name}" has no explicit contractual totalReturn recorded.`,
+        });
+      }
+
+      if (b.loanAmt === b.totalReturn && (Number(b.interestPct) || 0) === 0) {
+        issues.push({
+          severity: "info",
+          code: "PRINCIPAL_UNKNOWN_OR_ZERO_INTEREST",
+          entityType: "borrower",
+          entityId: b.id,
+          message: `Borrower "${b.name}" appears to be total-only (principal equals total payable).`,
+        });
+      }
+
+      if ((Number(b.loanAmt) || 0) < 0 || (Number(b.weeklyDue) || 0) < 0) {
+        issues.push({
+          severity: "error",
+          code: "NEGATIVE_LOAN_AMOUNT",
+          entityType: "borrower",
+          entityId: b.id,
+          message: `Borrower "${b.name}" has a negative principal or installment amount.`,
+        });
+      }
+
+      const paid = calculateTotalPaid(b);
+      const total = getBorrowerTotalReturn(b);
+      if (!b.settledAt && total > 0 && paid > total) {
+        issues.push({
+          severity: "warning",
+          code: "OVERPAID_BALANCE",
+          entityType: "borrower",
+          entityId: b.id,
+          message: `Borrower "${b.name}" shows ₹${paid - total} paid above agreed total ₹${total}.`,
+        });
+      }
+    }
+  }
+
+  for (const [key, col] of Object.entries(collections)) {
+    if (!col || !col.date || !/^\d{4}-\d{2}-\d{2}$/.test(col.date)) {
+      issues.push({
+        severity: "error",
+        code: "INVALID_COLLECTION_DATE",
+        entityType: "collection",
+        entityId: key,
+        message: `Collection record "${key}" has an invalid date.`,
+      });
+    }
+  }
+
+  for (const exp of expenses) {
+    if (!Number.isFinite(Number(exp.amt)) || Number(exp.amt) < 0) {
+      issues.push({
+        severity: "error",
+        code: "INVALID_EXPENSE_AMOUNT",
+        entityType: "expense",
+        entityId: String(exp.id),
+        message: `Expense "${exp.desc}" has a negative or non-finite amount.`,
+      });
+    }
+  }
+
+  const exceedsSingleDocCapacity =
+    villages.length > maxVillages ||
+    expenses.length > maxExpenses ||
+    borrowersCount > maxBorrowers;
+
+  if (exceedsSingleDocCapacity) {
+    issues.push({
+      severity: "error",
+      code: "EXCEEDS_SINGLE_DOC_CAPACITY",
+      entityType: "capacity",
+      entityId: "snapshot_limits",
+      message: `Book size (${villages.length} villages, ${borrowersCount} borrowers, ${expenses.length} expenses) exceeds single-document backup limit (${maxVillages}/${maxBorrowers}/${maxExpenses}). Chunked backup is required before upload.`,
+    });
+  }
+
+  return {
+    checkedAt: new Date().toISOString(),
+    villagesCount: villages.length,
+    borrowersCount,
+    collectionsCount: Object.keys(collections).length,
+    expensesCount: expenses.length,
+    exceedsSingleDocCapacity,
+    errorCount: issues.filter((i) => i.severity === "error").length,
+    warningCount: issues.filter((i) => i.severity === "warning").length,
+    issues,
+  };
+}
+
+export interface SplitPaymentValidationResult {
+  ok: boolean;
+  cashAmt: number;
+  digitalAmt: number;
+  errorEn?: string;
+  errorTe?: string;
+}
+
+/**
+ * Validates split Cash + PhonePe/UPI payment so both parts are positive integers
+ * and sum exactly to the collected installment total.
+ */
+export function validateSplitPayment(
+  totalAmt: number,
+  cashInput: number,
+  digitalInput: number
+): SplitPaymentValidationResult {
+  const total = Math.max(0, Math.round(Number(totalAmt) || 0));
+  const cash = Math.round(Number(cashInput) || 0);
+  const digital = Math.round(Number(digitalInput) || 0);
+
+  if (cash < 0 || digital < 0) {
+    return {
+      ok: false,
+      cashAmt: cash,
+      digitalAmt: digital,
+      errorEn: "Amounts cannot be negative",
+      errorTe: "మొత్తం మైనస్‌లో ఉండకూడదు",
+    };
+  }
+  if (cash + digital !== total) {
+    return {
+      ok: false,
+      cashAmt: cash,
+      digitalAmt: digital,
+      errorEn: `Cash (₹${cash}) + PhonePe (₹${digital}) must equal ₹${total}`,
+      errorTe: `నగదు (₹${cash}) + PhonePe (₹${digital}) కలిపి ₹${total} కావాలి`,
+    };
+  }
+  if (cash === 0 || digital === 0) {
+    return {
+      ok: false,
+      cashAmt: cash,
+      digitalAmt: digital,
+      errorEn: "Enter both Cash and PhonePe amounts, or choose single mode",
+      errorTe: "నగదు మరియు PhonePe రెండూ నమోదు చేయండి లేదా సింగిల్ విధానం ఎంచుకోండి",
+    };
+  }
+  return { ok: true, cashAmt: cash, digitalAmt: digital };
+}
+
+/**
+ * Safely splits an entry's amtPaid into Cash vs Digital (PhonePe) components,
+ * ensuring cashAmt + digitalAmt === amtPaid even for legacy/partial records.
+ */
+export function resolvePaymentSplit(entry: {
+  amtPaid: number;
+  payMethod?: PaymentMethod;
+  cashAmt?: number;
+  digitalAmt?: number;
+}): { cashAmt: number; digitalAmt: number } {
+  const total = Math.max(0, Math.round(Number(entry.amtPaid) || 0));
+  if (entry.payMethod === "split") {
+    const c = Math.max(0, Math.min(total, Math.round(Number(entry.cashAmt) || 0)));
+    const rawD = Math.max(0, Math.round(Number(entry.digitalAmt) || 0));
+    const d = c + rawD === total ? rawD : Math.max(0, total - c);
+    return { cashAmt: c, digitalAmt: d };
+  }
+  if (entry.payMethod === "phonepe" || entry.payMethod === "online") {
+    return { cashAmt: 0, digitalAmt: total };
+  }
+  return { cashAmt: total, digitalAmt: 0 };
+}
+
+/**
+ * Marks a previously finalized/locked collection record as reopened with an audit reason.
+ */
+export function buildReopenedCollectionRecord(
+  record: CollectionRecord,
+  reason: string,
+  nowIso: string = new Date().toISOString()
+): CollectionRecord {
+  return {
+    ...record,
+    closedLocked: false,
+    reopenedAt: nowIso,
+    reopenReason: reason.trim(),
+  };
+}
+
+
 
 

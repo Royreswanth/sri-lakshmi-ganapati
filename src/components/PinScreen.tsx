@@ -23,6 +23,7 @@ interface PinScreenProps {
   brandColor?: string;
   lang: Language;
   onToggleLang: () => void;
+  onOpenPromo?: () => void;
 }
 
 export const PinScreen: React.FC<PinScreenProps> = ({
@@ -34,6 +35,7 @@ export const PinScreen: React.FC<PinScreenProps> = ({
   brandColor = "#D97706",
   lang,
   onToggleLang,
+  onOpenPromo,
 }) => {
   const [pin, setPin] = useState("");
   const [err, setErr] = useState("");
@@ -583,10 +585,21 @@ export const PinScreen: React.FC<PinScreenProps> = ({
         ))}
       </div>
 
-      {/* Security Privacy sub-label */}
-      <div className="flex items-center gap-1.5 text-[10px] text-slate-500 pb-2">
-        <Shield className="w-3.5 h-3.5 text-emerald-400" />
-        <span>{t.dataStoredPrivately}</span>
+      {/* Security Privacy sub-label + optional Promo link */}
+      <div className="flex flex-col items-center gap-1.5 pb-2">
+        <div className="flex items-center gap-1.5 text-[10px] text-slate-500">
+          <Shield className="w-3.5 h-3.5 text-emerald-400" />
+          <span>{t.dataStoredPrivately}</span>
+        </div>
+        {onOpenPromo && (
+          <button
+            type="button"
+            onClick={onOpenPromo}
+            className="text-[11px] font-semibold text-amber-400/90 hover:text-amber-300 underline underline-offset-2 cursor-pointer"
+          >
+            {lang === "te" ? "యాప్ వివరాలు & 2 ని. ఉచిత డెమో" : "View Product Overview & 2-Min Demo"}
+          </button>
+        )}
       </div>
     </div>
   );

@@ -78,6 +78,9 @@ import {
   getCloudBackupsList,
   restoreFromCloudBackup,
   deleteCloudBackup,
+  uploadChunkedCloudBackup,
+  getChunkedBackupsList,
+  restoreFromChunkedCloudBackup,
   signInWithGoogle,
   signOutGoogle,
   subscribeAuthState,
@@ -88,7 +91,34 @@ import {
   GoogleVaultUser,
   CloudBackupRecord,
 } from "../services/firebaseBackup";
+import {
+  BackupPayload,
+  validateBackupPayload,
+} from "../utils/storage";
+import {
+  encryptBackupPayload,
+  decryptBackupPayload,
+  isEncryptedBackupEnvelope,
+} from "../utils/encryptedBackup";
+import {
+  ChunkedBackupManifest,
+  RestoreComparisonPreview,
+  compareCurrentVsIncomingBackup,
+  extractSummaryCounts,
+} from "../utils/chunkedBackup";
+import {
+  SYNC_STATUS_LABELS,
+  OutboxSummary,
+  RepoMetaRecord,
+  MigrationDryRunReport,
+  dryRunMigrateFromLegacy,
+  getBrowserLedgerRepository,
+  summarizeOutbox,
+} from "../utils/ledgerRepository";
+import { saveOrShareTextFile } from "../utils/platformUtils";
+import { getTodayStr } from "../utils/dateUtils";
 import { usePWAInstall } from "../hooks/usePWAInstall";
+import { useDialogA11y } from "../hooks/useDialogA11y";
 
 export type SettingsSection =
   | "main"
@@ -112,6 +142,7 @@ interface SettingsTabProps {
   onUpdateProfile: (newProfile: BusinessProfile) => void;
   deviceId?: string;
   requestedSection?: { section: SettingsSection; nonce: number } | null;
+  onRegisterSubBack?: (handler: (() => boolean) | null) => void;
   onBackupRecorded?: () => void;
   lang: Language;
   theme: ThemeMode;
@@ -133,6 +164,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   onUpdateProfile,
   deviceId: propDeviceId,
   requestedSection,
+  onRegisterSubBack,
   onBackupRecorded,
   lang,
   theme,
@@ -152,6 +184,21 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       setActiveSection(requestedSection.section);
     }
   }, [requestedSection]);
+
+  useEffect(() => {
+    if (!onRegisterSubBack) return;
+    if (activeSection !== "main") {
+      onRegisterSubBack(() => {
+        setActiveSection("main");
+        return true;
+      });
+    } else {
+      onRegisterSubBack(null);
+    }
+    return () => {
+      onRegisterSubBack(null);
+    };
+  }, [activeSection, onRegisterSubBack]);
 
   useEffect(() => {
     window.scrollTo(0, 0);
@@ -379,23 +426,241 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   const handleFileRestore = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    e.target.value = "";
 
     const reader = new FileReader();
     reader.onload = (event) => {
       try {
-        const json = JSON.parse(event.target?.result as string);
-        const res = restoreBackupPayload(json);
-        if (res.success) {
-          showToast(res.message, "success");
-          setTimeout(() => window.location.reload(), 800);
-        } else {
-          showToast(res.message, "error");
+        const parsed = JSON.parse(event.target?.result as string);
+        if (isEncryptedBackupEnvelope(parsed)) {
+          setPendingEncryptedFile(parsed);
+          setDecryptPassphrase("");
+          setDecryptError("");
+          return;
         }
+        const validation = validateBackupPayload(parsed);
+        if (!validation.valid) {
+          showToast(validation.error || "Invalid backup file", "error");
+          return;
+        }
+        const keys = parsed.keys || parsed.data || parsed;
+        const incomingSummary = extractSummaryCounts({ keys });
+        const preview = compareCurrentVsIncomingBackup(
+          generateBackupPayload(),
+          incomingSummary
+        );
+        setPendingLocalRestore({
+          payload: {
+            app: "LineBookPro",
+            version: parsed.version || 3,
+            exportedAt: parsed.exportedAt || new Date().toISOString(),
+            keys,
+          },
+          sourceLabel: file.name,
+          isLegacyPlaintext: true,
+          warnings: validation.warnings,
+          preview,
+        });
       } catch {
         showToast("Invalid JSON file", "error");
       }
     };
     reader.readAsText(file);
+  };
+
+  const handleConfirmEncryptedExport = async () => {
+    if (encryptPassphrase.trim().length < 6) {
+      setEncryptError(
+        lang === "te"
+          ? "కనీసం 6 అక్షరాల పాస్‌ఫ్రేజ్ ఇవ్వండి."
+          : "Passphrase must be at least 6 characters."
+      );
+      return;
+    }
+    setEncryptBusy(true);
+    setEncryptError("");
+    try {
+      const payload = generateBackupPayload();
+      const envelope = await encryptBackupPayload(payload, encryptPassphrase);
+      const dateStr = getTodayStr();
+      await saveOrShareTextFile({
+        filename: `LineBookPro_Encrypted_${dateStr}.enc.json`,
+        content: JSON.stringify(envelope, null, 2),
+        mimeType: "application/json",
+        title: "LineBook Pro Encrypted Backup",
+        text: `AES-256-GCM encrypted ledger backup dated ${dateStr}`,
+      });
+      try {
+        localStorage.setItem("slg_local_backup_at", new Date().toISOString());
+        await getBrowserLedgerRepository().updateMetaFlags(getRepoNsLocal(), {
+          lastLocalDownloadAt: new Date().toISOString(),
+        });
+        await refreshVaultStatus();
+      } catch {}
+      setShowEncryptModal(false);
+      setEncryptPassphrase("");
+      onBackupRecorded?.();
+      showToast(
+        lang === "te"
+          ? "ఎన్‌క్రిప్టెడ్ బ్యాకప్ డౌన్‌లోడ్ ప్రారంభమైంది ✓"
+          : "Encrypted backup download initiated ✓",
+        "success"
+      );
+    } catch (err: any) {
+      setEncryptError(err?.message || "Encryption failed");
+    } finally {
+      setEncryptBusy(false);
+    }
+  };
+
+  const handleUnlockEncryptedFile = async () => {
+    if (!pendingEncryptedFile) return;
+    setDecryptBusy(true);
+    setDecryptError("");
+    try {
+      const payload = await decryptBackupPayload(
+        pendingEncryptedFile,
+        decryptPassphrase
+      );
+      const validation = validateBackupPayload(payload);
+      if (!validation.valid) {
+        setDecryptError(validation.error || "Decrypted payload failed validation.");
+        return;
+      }
+      const incomingSummary = extractSummaryCounts(payload);
+      const preview = compareCurrentVsIncomingBackup(
+        generateBackupPayload(),
+        incomingSummary
+      );
+      setPendingEncryptedFile(null);
+      setDecryptPassphrase("");
+      setPendingLocalRestore({
+        payload,
+        sourceLabel:
+          lang === "te" ? "ఎన్‌క్రిప్టెడ్ బ్యాకప్ (AES-256)" : "Encrypted Backup (AES-256)",
+        isLegacyPlaintext: false,
+        warnings: validation.warnings,
+        preview,
+      });
+    } catch (err: any) {
+      setDecryptError(err?.message || "Incorrect passphrase or corrupted file.");
+    } finally {
+      setDecryptBusy(false);
+    }
+  };
+
+  const handleConfirmLocalRestore = async () => {
+    if (!pendingLocalRestore) return;
+    setRestoringStaged(true);
+    try {
+      const repo = getBrowserLedgerRepository();
+      const ns = getRepoNsLocal();
+      const staged = await repo.stageAndVerifyRestore({
+        ns,
+        payload: pendingLocalRestore.payload,
+      });
+      await repo.commitStagedRestore({
+        ns,
+        stagingId: staged.stagingId,
+        reason: `Local restore: ${pendingLocalRestore.sourceLabel}`,
+      });
+      const res = restoreBackupPayload(pendingLocalRestore.payload);
+      if (res.success) {
+        setPendingLocalRestore(null);
+        showToast(
+          lang === "te"
+            ? "బ్యాకప్ ధృవీకరించబడి రీస్టోర్ అయింది ✓"
+            : "Verified & restored safely ✓",
+          "success"
+        );
+        setTimeout(() => window.location.reload(), 800);
+      } else {
+        showToast(res.message, "error");
+      }
+    } catch (err: any) {
+      showToast(err?.message || "Restore verification failed", "error");
+    } finally {
+      setRestoringStaged(false);
+    }
+  };
+
+  const handleRunDryRunMigration = async () => {
+    setVaultCheckBusy(true);
+    try {
+      const repo = getBrowserLedgerRepository();
+      const ns = getRepoNsLocal();
+      const payload = generateBackupPayload();
+      const report = dryRunMigrateFromLegacy(payload.keys, {
+        sourceVersion: payload.version,
+        allowEmptyBootstrap: true,
+      });
+      setMigrationReport(report);
+      if (report.ok) {
+        const res = await repo.executeMigrationWithRecovery({
+          ns,
+          rawKeys: payload.keys,
+          sourceVersion: payload.version,
+          allowEmptyBootstrap: true,
+        });
+        await refreshVaultStatus();
+        showToast(
+          res.success && res.reconciled
+            ? lang === "te"
+              ? "IndexedDB తనిఖీ & రికవరీ సేవ్ పూర్తయింది ✓"
+              : "Dry-run passed & recovery snapshot reconciled ✓"
+            : res.error || "Migration reconciliation warning",
+          res.success ? "success" : "error"
+        );
+      } else {
+        showToast(
+          lang === "te" ? "డేటా తనిఖీలో లోపాలు కనిపించాయి" : "Validation issues found",
+          "error"
+        );
+      }
+    } catch (err: any) {
+      showToast(err?.message || "Vault check failed", "error");
+    } finally {
+      setVaultCheckBusy(false);
+    }
+  };
+
+  const handleSyncChunkedCloud = async () => {
+    setChunkedSyncing(true);
+    setCloudError(null);
+    try {
+      const res = await uploadChunkedCloudBackup(false);
+      if (res.success) {
+        showToast(res.message, "success");
+        setLastCloudTime(res.manifest?.exportedAt || new Date().toISOString());
+        onBackupRecorded?.();
+        await fetchCloudBackups();
+      } else {
+        setCloudError(res.message);
+        showToast(res.message, "error");
+      }
+    } finally {
+      setChunkedSyncing(false);
+    }
+  };
+
+  const handleRestoreChunkedCloud = async (manifest: ChunkedBackupManifest) => {
+    try {
+      const res = await restoreFromChunkedCloudBackup(manifest);
+      if (res.success) {
+        showToast(
+          lang === "te"
+            ? "చంక్డ్ క్లౌడ్ బ్యాకప్ రీస్టోర్ అయింది ✓"
+            : `Chunked backup verified & restored (${res.elapsedMs ?? 0}ms) ✓`,
+          "success"
+        );
+        setConfirmRestoreChunked(null);
+        setTimeout(() => window.location.reload(), 800);
+      } else {
+        showToast(res.message, "error");
+      }
+    } catch (e: any) {
+      showToast(e?.message || "Chunked restore failed", "error");
+    }
   };
 
   // Cloud Backup & Google Auth State & Handlers
@@ -404,7 +669,9 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   );
   const [googleSigningIn, setGoogleSigningIn] = useState(false);
   const [cloudSyncing, setCloudSyncing] = useState(false);
+  const [chunkedSyncing, setChunkedSyncing] = useState(false);
   const [cloudBackups, setCloudBackups] = useState<CloudBackupRecord[]>([]);
+  const [chunkedBackups, setChunkedBackups] = useState<ChunkedBackupManifest[]>([]);
   const [loadingCloudBackups, setLoadingCloudBackups] = useState(false);
   const [cloudError, setCloudError] = useState<string | null>(null);
   const [cloudUnauthorizedDomain, setCloudUnauthorizedDomain] = useState<string | null>(null);
@@ -416,6 +683,88 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
     () => localStorage.getItem("slg_auto_cloud_disabled") !== "true"
   );
   const [confirmRestoreCloud, setConfirmRestoreCloud] = useState<CloudBackupRecord | null>(null);
+  const [confirmRestoreChunked, setConfirmRestoreChunked] =
+    useState<ChunkedBackupManifest | null>(null);
+
+  // Encrypted backup & staging restore preview state
+  const [showEncryptModal, setShowEncryptModal] = useState(false);
+  const [encryptPassphrase, setEncryptPassphrase] = useState("");
+  const [encryptError, setEncryptError] = useState("");
+  const [encryptBusy, setEncryptBusy] = useState(false);
+
+  const [pendingEncryptedFile, setPendingEncryptedFile] = useState<unknown | null>(null);
+  const [decryptPassphrase, setDecryptPassphrase] = useState("");
+  const [decryptError, setDecryptError] = useState("");
+  const [decryptBusy, setDecryptBusy] = useState(false);
+
+  const [pendingLocalRestore, setPendingLocalRestore] = useState<{
+    payload: BackupPayload;
+    sourceLabel: string;
+    isLegacyPlaintext: boolean;
+    warnings: string[];
+    preview: RestoreComparisonPreview;
+  } | null>(null);
+  const [restoringStaged, setRestoringStaged] = useState(false);
+
+  // Transactional IndexedDB vault & migration status
+  const [vaultMeta, setVaultMeta] = useState<RepoMetaRecord | null>(null);
+  const [outboxSummary, setOutboxSummary] = useState<OutboxSummary | null>(null);
+  const [vaultCheckBusy, setVaultCheckBusy] = useState(false);
+  const [migrationReport, setMigrationReport] = useState<MigrationDryRunReport | null>(null);
+
+  const cloudRestoreDialogRef = useDialogA11y({
+    open: Boolean(confirmRestoreCloud),
+    onClose: () => setConfirmRestoreCloud(null),
+  });
+  const encryptDialogRef = useDialogA11y({
+    open: showEncryptModal,
+    onClose: () => setShowEncryptModal(false),
+  });
+  const decryptDialogRef = useDialogA11y({
+    open: pendingEncryptedFile !== null,
+    onClose: () => setPendingEncryptedFile(null),
+  });
+  const localRestoreDialogRef = useDialogA11y({
+    open: Boolean(pendingLocalRestore),
+    onClose: () => setPendingLocalRestore(null),
+  });
+  const chunkedRestoreDialogRef = useDialogA11y({
+    open: Boolean(confirmRestoreChunked),
+    onClose: () => setConfirmRestoreChunked(null),
+  });
+  const deleteVillageDialogRef = useDialogA11y({
+    open: Boolean(deleteVillageConfirm),
+    onClose: () => setDeleteVillageConfirm(null),
+  });
+  const pwaGuideDialogRef = useDialogA11y({
+    open: showPwaGuide,
+    onClose: () => setShowPwaGuide(false),
+  });
+  const clearAllDialogRef = useDialogA11y({
+    open: showClearModal && Boolean(onClearAllData),
+    onClose: () => setShowClearModal(false),
+  });
+
+  const getRepoNsLocal = () => ({
+    businessId: "default_biz",
+    userId: googleUser?.uid || "local_owner",
+    deviceId: getOrCreateDeviceId(),
+  });
+
+  const refreshVaultStatus = async () => {
+    try {
+      const repo = getBrowserLedgerRepository();
+      const ns = getRepoNsLocal();
+      const [meta, outbox] = await Promise.all([
+        repo.getMeta(ns),
+        repo.getOutboxItems(ns),
+      ]);
+      setVaultMeta(meta);
+      setOutboxSummary(summarizeOutbox(outbox));
+    } catch {
+      // Keep UI resilient if IndexedDB is restricted
+    }
+  };
 
   // Subscription Key & Owner Admin Console State
   const [renewKeyInput, setRenewKeyInput] = useState("");
@@ -569,13 +918,18 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   const fetchCloudBackups = async () => {
     if (!getCurrentGoogleUser()?.emailVerified) {
       setCloudBackups([]);
+      setChunkedBackups([]);
       return;
     }
     setLoadingCloudBackups(true);
     setCloudError(null);
     try {
-      const list = await getCloudBackupsList();
+      const [list, chunkedList] = await Promise.all([
+        getCloudBackupsList(),
+        getChunkedBackupsList(),
+      ]);
       setCloudBackups(list);
+      setChunkedBackups(chunkedList);
     } catch (e: any) {
       console.warn("Failed to load cloud backups", e);
       setCloudError(
@@ -591,10 +945,12 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   useEffect(() => {
     if (activeSection === "backup") {
       setLastCloudTime(localStorage.getItem("slg_last_cloud_backup") || "");
+      void refreshVaultStatus();
       if (googleUser?.emailVerified) {
         fetchCloudBackups();
       } else {
         setCloudBackups([]);
+        setChunkedBackups([]);
       }
     }
   }, [activeSection, googleUser?.uid]);
@@ -1838,6 +2194,120 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       {/* BACKUP & RESTORE SECTION */}
       {activeSection === "backup" && (
         <div className="space-y-4">
+          {/* 0. Transactional IndexedDB Vault & Sync Status */}
+          <div className="rounded-3xl p-5 bg-white dark:bg-[#131B2E] border border-slate-200 dark:border-slate-800 space-y-3 shadow-sm">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="font-black text-slate-900 dark:text-slate-100 text-sm sm:text-base">
+                  {lang === "te"
+                    ? "స్థానిక భద్రత & సింక్ స్థితి (IndexedDB)"
+                    : "Local Vault & Sync Queue (IndexedDB)"}
+                </h3>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {lang === "te"
+                    ? "ప్రతి మార్పు అటామిక్‌గా సేవ్ చేయబడి ఆడిట్ & రికవరీ కాపీతో భద్రపరచబడుతుంది."
+                    : "Atomic multi-store saves with revision guard, audit log & pre-restore recovery snapshots."}
+                </p>
+              </div>
+              <span className="px-2.5 py-1 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-[10px] font-black shrink-0">
+                {outboxSummary
+                  ? lang === "te"
+                    ? SYNC_STATUS_LABELS[outboxSummary.overallStatus].te
+                    : SYNC_STATUS_LABELS[outboxSummary.overallStatus].en
+                  : lang === "te"
+                  ? "ఫోన్‌లో సేవ్ అయింది"
+                  : "Saved locally"}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
+              <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800">
+                <div className="text-slate-500 font-semibold">
+                  {lang === "te" ? "రివిజన్" : "Revision"}
+                </div>
+                <div className="font-black text-slate-900 dark:text-slate-100">
+                  #{vaultMeta?.revision ?? 0} (v{vaultMeta?.schemaVersion ?? 3})
+                </div>
+              </div>
+              <div className="p-2.5 rounded-xl bg-amber-50/60 dark:bg-amber-950/30 border border-amber-200/70 dark:border-amber-900/50">
+                <div className="text-amber-700 dark:text-amber-300 font-semibold">
+                  {lang === "te" ? "క్యూలో ఉంది" : "Queued"}
+                </div>
+                <div className="font-black text-amber-900 dark:text-amber-200">
+                  {outboxSummary?.queued ?? 0}
+                </div>
+              </div>
+              <div className="p-2.5 rounded-xl bg-emerald-50/60 dark:bg-emerald-950/30 border border-emerald-200/70 dark:border-emerald-900/50">
+                <div className="text-emerald-700 dark:text-emerald-300 font-semibold">
+                  {lang === "te" ? "నిర్ధారించబడింది" : "Confirmed"}
+                </div>
+                <div className="font-black text-emerald-900 dark:text-emerald-200">
+                  {outboxSummary?.confirmed ?? 0}
+                </div>
+              </div>
+              <div className="p-2.5 rounded-xl bg-rose-50/60 dark:bg-rose-950/30 border border-rose-200/70 dark:border-rose-900/50">
+                <div className="text-rose-700 dark:text-rose-300 font-semibold">
+                  {lang === "te" ? "విభేదాలు" : "Conflicts"}
+                </div>
+                <div className="font-black text-rose-900 dark:text-rose-200">
+                  {outboxSummary?.conflict ?? 0}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-col sm:flex-row gap-2">
+              <button
+                type="button"
+                onClick={() => void handleRunDryRunMigration()}
+                disabled={vaultCheckBusy}
+                className="flex-1 min-h-[44px] py-2.5 px-4 rounded-2xl bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-xs font-black flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+              >
+                <ShieldCheck className="w-4 h-4" />
+                <span>
+                  {vaultCheckBusy
+                    ? lang === "te"
+                      ? "తనిఖీ చేస్తోంది..."
+                      : "Verifying Vault..."
+                    : lang === "te"
+                    ? "డ్రై-రన్ తనిఖీ & రికవరీ సేవ్"
+                    : "Dry-Run Audit & Recovery Snapshot"}
+                </span>
+              </button>
+            </div>
+
+            {migrationReport && (
+              <div
+                className={`p-3 rounded-2xl text-xs border ${
+                  migrationReport.ok
+                    ? "bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-900 text-emerald-900 dark:text-emerald-200"
+                    : "bg-rose-50 dark:bg-rose-950/30 border-rose-200 dark:border-rose-900 text-rose-900 dark:text-rose-200"
+                }`}
+              >
+                <div className="font-black">
+                  {migrationReport.ok
+                    ? lang === "te"
+                      ? "తనిఖీ విజయవంతం — డేటా సమగ్రంగా ఉంది ✓"
+                      : "Integrity check passed — ready & reconciled ✓"
+                    : lang === "te"
+                    ? "లోపాలు కనుగొనబడ్డాయి:"
+                    : "Issues detected:"}
+                </div>
+                <div className="mt-1 opacity-90">
+                  {lang === "te"
+                    ? `${migrationReport.counts.villages} గ్రామాలు · ${migrationReport.counts.borrowers} ఖాతాదారులు · ${migrationReport.counts.collections} వసూళ్లు · ${migrationReport.counts.expenses} ఖర్చులు`
+                    : `${migrationReport.counts.villages} villages · ${migrationReport.counts.borrowers} borrowers · ${migrationReport.counts.collections} collections · ${migrationReport.counts.expenses} expenses`}
+                </div>
+                {migrationReport.errors.length > 0 && (
+                  <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                    {migrationReport.errors.slice(0, 4).map((e, i) => (
+                      <li key={i}>{e}</li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+          </div>
+
           {/* 1. Google Sign-In Firebase Cloud Vault Card */}
           <div className="rounded-3xl p-5 bg-gradient-to-br from-blue-900/10 via-sky-500/5 to-transparent dark:from-blue-950/40 dark:via-sky-950/20 bg-white dark:bg-[#131B2E] border-2 border-blue-500/40 dark:border-blue-500/30 space-y-4 shadow-sm relative overflow-hidden">
             <div className="flex items-start justify-between gap-2">
@@ -1857,15 +2327,15 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
               {googleUser ? (
                 <span className="px-2.5 py-1 rounded-full bg-emerald-100 dark:bg-emerald-950/80 text-emerald-800 dark:text-emerald-300 text-[10px] font-black flex items-center gap-1.5 border border-emerald-500/30 shrink-0">
                   <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-ping" />
-                  SYNC ON
+                  {lang === "te" ? "సింక్ ఆన్" : "SYNC ON"}
                 </span>
               ) : runningInApk ? (
                 <span className="px-2.5 py-1 rounded-full bg-blue-100 dark:bg-blue-950/80 text-blue-800 dark:text-blue-300 text-[10px] font-black border border-blue-200 dark:border-blue-800 shrink-0">
-                  APK MODE
+                  {lang === "te" ? "APK మోడ్" : "APK MODE"}
                 </span>
               ) : (
                 <span className="px-2.5 py-1 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-[10px] font-black border border-slate-200 dark:border-slate-700 shrink-0">
-                  LOCAL ONLY
+                  {lang === "te" ? "ఫోన్ మాత్రమే" : "LOCAL ONLY"}
                 </span>
               )}
             </div>
@@ -2055,11 +2525,11 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                   </button>
                 </div>
 
-                {/* Sync to Cloud Now Button */}
+                {/* Sync to Cloud Now Buttons */}
                 <button
                   type="button"
                   onClick={handleSyncCloud}
-                  disabled={cloudSyncing}
+                  disabled={cloudSyncing || chunkedSyncing}
                   className="w-full min-h-[46px] py-3.5 px-4 rounded-2xl bg-gradient-to-r from-blue-700 to-indigo-700 hover:from-blue-800 hover:to-indigo-800 text-white font-black text-xs flex items-center justify-center gap-2 shadow-md cursor-pointer transition-all disabled:opacity-50"
                 >
                   <RefreshCw className={`w-4 h-4 ${cloudSyncing ? "animate-spin" : ""}`} />
@@ -2073,9 +2543,70 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                       : "Sync Ledger to Cloud Now"}
                   </span>
                 </button>
+
+                <button
+                  type="button"
+                  onClick={() => void handleSyncChunkedCloud()}
+                  disabled={chunkedSyncing || cloudSyncing}
+                  className="w-full min-h-[44px] py-3 px-4 rounded-2xl bg-slate-100 dark:bg-slate-800 border border-blue-300 dark:border-blue-800 text-blue-900 dark:text-blue-200 font-bold text-xs flex items-center justify-center gap-2 cursor-pointer transition-all disabled:opacity-50"
+                >
+                  <Database className={`w-4 h-4 ${chunkedSyncing ? "animate-spin" : ""}`} />
+                  <span>
+                    {chunkedSyncing
+                      ? lang === "te"
+                        ? "చంక్స్ అప్‌లోడ్ అవుతున్నాయి..."
+                        : "Uploading Verified Chunks..."
+                      : lang === "te"
+                      ? "చంక్డ్ పెద్ద బ్యాకప్ (500+ గ్రామాలు)"
+                      : "Upload Chunked Snapshot (Large Books)"}
+                  </span>
+                </button>
               </div>
             )}
           </div>
+
+          {/* 1b. Chunked Large-Book Cloud Snapshots (when available) */}
+          {googleUser && chunkedBackups.length > 0 && (
+            <div className="rounded-3xl p-5 bg-white dark:bg-[#131B2E] border border-blue-200 dark:border-blue-900/50 space-y-2.5 shadow-sm">
+              <h4 className="font-bold text-sm text-blue-900 dark:text-blue-200 flex items-center gap-2">
+                <Database className="w-4 h-4 text-blue-600" />
+                <span>
+                  {lang === "te" ? "చంక్డ్ స్నాప్‌షాట్లు" : "Verified Chunked Snapshots"} ({chunkedBackups.length})
+                </span>
+              </h4>
+              <div className="space-y-2 max-h-60 overflow-y-auto">
+                {chunkedBackups.map((mk) => (
+                  <div
+                    key={mk.backupId}
+                    className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-bold text-slate-900 dark:text-slate-100 truncate">
+                        {new Date(mk.exportedAt).toLocaleString("en-IN", {
+                          day: "2-digit",
+                          month: "short",
+                          hour: "2-digit",
+                          minute: "2-digit",
+                        })}
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        {mk.chunkCount} chunks · {mk.counts.villagesCount} villages · {mk.counts.expensesCount} exp · {mk.status}
+                      </div>
+                    </div>
+                    {mk.status === "complete" && (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmRestoreChunked(mk)}
+                        className="px-3 py-1.5 min-h-[36px] rounded-xl bg-blue-600 text-white font-bold text-xs cursor-pointer shrink-0"
+                      >
+                        {lang === "te" ? "రీస్టోర్" : "Restore"}
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* 2. Cloud Snapshots List (Shown when signed in) */}
           {googleUser && (
@@ -2193,8 +2724,25 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
 
             <div className="space-y-2.5 pt-2">
               <button
+                type="button"
+                onClick={() => {
+                  setEncryptError("");
+                  setEncryptPassphrase("");
+                  setShowEncryptModal(true);
+                }}
+                className="w-full min-h-[46px] py-3.5 px-4 rounded-2xl bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 font-black text-xs flex items-center justify-center gap-2 shadow-md cursor-pointer transition-all"
+              >
+                <Lock className="w-4 h-4" />
+                <span>
+                  {lang === "te"
+                    ? "ఎన్‌క్రిప్టెడ్ బ్యాకప్ (AES-256 పాస్‌ఫ్రేజ్)"
+                    : "Download Encrypted Backup (AES-256)"}
+                </span>
+              </button>
+
+              <button
                 onClick={handleShareBackup}
-                className="w-full py-3.5 px-4 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs flex items-center justify-center gap-2 shadow-md cursor-pointer transition-all"
+                className="w-full min-h-[46px] py-3.5 px-4 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs flex items-center justify-center gap-2 shadow-md cursor-pointer transition-all"
               >
                 <Share2 className="w-4 h-4" />
                 <span>{lang === "te" ? "వాట్సాప్ లేదా డ్రైవ్‌కి పంపండి" : "Share Backup via WhatsApp / Drive"}</span>
@@ -2202,10 +2750,10 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
 
               <button
                 onClick={handleDownloadBackup}
-                className="w-full py-3 px-4 rounded-2xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-emerald-800 dark:text-emerald-300 font-bold text-xs flex items-center justify-center gap-2 cursor-pointer hover:bg-slate-200"
+                className="w-full min-h-[44px] py-3 px-4 rounded-2xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-emerald-800 dark:text-emerald-300 font-bold text-xs flex items-center justify-center gap-2 cursor-pointer hover:bg-slate-200"
               >
                 <Download className="w-4 h-4" />
-                <span>{lang === "te" ? "బ్యాకప్ ఫైల్ డౌన్‌లోడ్ చేసుకోండి" : "Download Backup File (*.json)"}</span>
+                <span>{lang === "te" ? "సాధారణ JSON బ్యాకప్ (లెగసీ)" : "Download Plain JSON (Legacy)"}</span>
               </button>
             </div>
           </div>
@@ -2263,38 +2811,321 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
         </div>
       )}
 
-      {/* Confirmation Modal for Cloud Restore */}
-      {confirmRestoreCloud && (
-        <div className="fixed inset-0 bg-slate-900/60 z-50 flex items-center justify-center p-4">
-          <div className="rounded-3xl p-6 max-w-sm w-full text-center shadow-2xl bg-white dark:bg-[#131B2E] border border-slate-200 dark:border-slate-800 space-y-3">
-            <div className="w-12 h-12 rounded-full bg-blue-100 dark:bg-blue-950 text-blue-600 flex items-center justify-center mx-auto">
-              <Cloud className="w-6 h-6" />
+      {/* Confirmation Modal for Cloud Restore (with Current vs Incoming Comparison) */}
+      {confirmRestoreCloud && (() => {
+        const cmp = compareCurrentVsIncomingBackup(generateBackupPayload(), {
+          villagesCount: confirmRestoreCloud.villagesCount,
+          borrowersCount: confirmRestoreCloud.borrowersCount,
+          collectionsCount: confirmRestoreCloud.ledger?.slg_cols
+            ? Object.keys(confirmRestoreCloud.ledger.slg_cols as object).length
+            : 0,
+          expensesCount: Array.isArray(confirmRestoreCloud.ledger?.slg_exp)
+            ? (confirmRestoreCloud.ledger!.slg_exp as unknown[]).length
+            : 0,
+          newLoansCount: Array.isArray(confirmRestoreCloud.ledger?.slg_newloans)
+            ? (confirmRestoreCloud.ledger!.slg_newloans as unknown[]).length
+            : 0,
+          personalCount: Array.isArray(confirmRestoreCloud.ledger?.slg_personal)
+            ? (confirmRestoreCloud.ledger!.slg_personal as unknown[]).length
+            : 0,
+          totalLent: confirmRestoreCloud.totalLent || 0,
+        });
+        return (
+          <div className="fixed inset-0 bg-slate-900/60 z-50 flex items-center justify-center p-4">
+            <div
+              ref={cloudRestoreDialogRef}
+              role="dialog"
+              aria-modal="true"
+              aria-label={lang === "te" ? "క్లౌడ్ స్నాప్‌షాట్ రీస్టోర్" : "Restore Cloud Snapshot"}
+              tabIndex={-1}
+              className="rounded-3xl p-6 max-w-sm w-full text-center shadow-2xl bg-white dark:bg-[#131B2E] border border-slate-200 dark:border-slate-800 space-y-3 outline-none"
+            >
+              <div className="w-12 h-12 rounded-full bg-blue-100 dark:bg-blue-950 text-blue-600 flex items-center justify-center mx-auto">
+                <Cloud className="w-6 h-6" />
+              </div>
+              <h3 className="font-black text-base text-slate-900 dark:text-slate-100">
+                {lang === "te" ? "క్లౌడ్ స్నాప్‌షాట్ రీస్టోర్ చేయాలా?" : "Restore Cloud Snapshot?"}
+              </h3>
+              <p className="text-xs text-slate-600 dark:text-slate-400">
+                {new Date(confirmRestoreCloud.exportedAt).toLocaleString("en-IN")}
+              </p>
+              <div className="rounded-2xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 p-3 text-left text-[11px] space-y-1.5">
+                <div className="flex justify-between font-black text-slate-500">
+                  <span>{lang === "te" ? "వివరాలు" : "Metric"}</span>
+                  <span>{lang === "te" ? "ప్రస్తుతం → కొత్తది" : "Current → Incoming"}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span>{lang === "te" ? "గ్రామాలు" : "Villages"}</span>
+                  <span className="font-bold">{cmp.current.villagesCount} → {cmp.incoming.villagesCount}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span>{lang === "te" ? "ఖాతాదారులు" : "Borrowers"}</span>
+                  <span className="font-bold">{cmp.current.borrowersCount} → {cmp.incoming.borrowersCount}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span>{lang === "te" ? "ఇచ్చిన అప్పు" : "Total Lent"}</span>
+                  <span className="font-bold">₹{cmp.current.totalLent.toLocaleString("en-IN")} → ₹{cmp.incoming.totalLent.toLocaleString("en-IN")}</span>
+                </div>
+              </div>
+              <div className="p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/40 text-amber-800 dark:text-amber-300 text-xs text-left">
+                {lang === "te"
+                  ? "రీస్టోర్ చేయడానికి ముందు మీ ప్రస్తుత ఫోన్ డేటా ఆటోమేటిక్‌గా భద్రతా కాపీగా సేవ్ చేయబడుతుంది."
+                  : "A safety recovery snapshot of your current device ledger is preserved before replacing."}
+              </div>
+              <div className="flex gap-2 pt-2">
+                <button
+                  onClick={() => setConfirmRestoreCloud(null)}
+                  className="flex-1 min-h-[44px] py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-bold text-slate-700 dark:text-slate-300 cursor-pointer hover:bg-slate-200"
+                >
+                  {lang === "te" ? "రద్దు" : "Cancel"}
+                </button>
+                <button
+                  onClick={() => handleRestoreCloud(confirmRestoreCloud)}
+                  className="flex-1 min-h-[44px] py-2.5 rounded-xl bg-blue-600 text-white font-bold text-xs cursor-pointer hover:bg-blue-700"
+                >
+                  {lang === "te" ? "నిర్ధారించి రీస్టోర్ చేయి" : "Confirm & Restore"}
+                </button>
+              </div>
             </div>
+          </div>
+        );
+      })()}
+
+      {/* Encrypted Backup Passphrase Modal */}
+      {showEncryptModal && (
+        <div className="fixed inset-0 bg-slate-900/60 z-50 flex items-center justify-center p-4">
+          <div
+            ref={encryptDialogRef}
+            role="dialog"
+            aria-modal="true"
+            aria-label={lang === "te" ? "ఎన్‌క్రిప్టెడ్ బ్యాకప్ పాస్‌ఫ్రేజ్" : "Set Backup Passphrase"}
+            tabIndex={-1}
+            className="rounded-3xl p-6 max-w-sm w-full shadow-2xl bg-white dark:bg-[#131B2E] border border-slate-200 dark:border-slate-800 space-y-3 outline-none"
+          >
             <h3 className="font-black text-base text-slate-900 dark:text-slate-100">
-              {lang === "te" ? "క్లౌడ్ స్నాప్‌షాట్ రీస్టోర్ చేయాలా?" : "Restore Cloud Snapshot?"}
+              {lang === "te" ? "ఎన్‌క్రిప్టెడ్ బ్యాకప్ పాస్‌ఫ్రేజ్" : "Set Backup Passphrase"}
             </h3>
             <p className="text-xs text-slate-600 dark:text-slate-400">
               {lang === "te"
-                ? `ఈ స్నాప్‌షాట్ (${new Date(confirmRestoreCloud.exportedAt).toLocaleString("en-IN")}) నుండి రీస్టోర్ అవుతుంది. మీ ప్రస్తుత డేటా ఒక భద్రతా కాపీగా సేవ్ చేయబడుతుంది.`
-                : `Restore snapshot from ${new Date(confirmRestoreCloud.exportedAt).toLocaleString("en-IN")}? It contains ${confirmRestoreCloud.villagesCount} villages and ${confirmRestoreCloud.borrowersCount} borrowers.`}
+                ? "ఈ ఫైల్ AES-256-GCM తో లాక్ చేయబడుతుంది. రీస్టోర్ చేయడానికి ఇదే పాస్‌ఫ్రేజ్ అవసరం."
+                : "Your ledger will be encrypted with AES-256-GCM (PIN excluded). Keep this passphrase safe to restore."}
             </p>
-            <div className="p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/40 text-amber-800 dark:text-amber-300 text-xs text-left">
-              {lang === "te"
-                ? "⚠️ రీస్టోర్ చేయడానికి ముందు మీ ప్రస్తుత ఫోన్ డేటా ఆటోమేటిక్‌గా భద్రతా కాపీగా సేవ్ చేయబడుతుంది."
-                : "⚠️ A safety snapshot of your current device data will be preserved automatically before restoring."}
-            </div>
+            <input
+              type="password"
+              value={encryptPassphrase}
+              onChange={(e) => setEncryptPassphrase(e.target.value)}
+              placeholder={lang === "te" ? "కనీసం 6 అక్షరాలు..." : "Min 6 characters..."}
+              className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-sm text-slate-900 dark:text-slate-100"
+            />
+            {encryptError && (
+              <div className="text-xs font-bold text-rose-600">{encryptError}</div>
+            )}
             <div className="flex gap-2 pt-2">
               <button
-                onClick={() => setConfirmRestoreCloud(null)}
-                className="flex-1 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-bold text-slate-700 dark:text-slate-300 cursor-pointer hover:bg-slate-200"
+                type="button"
+                onClick={() => setShowEncryptModal(false)}
+                className="flex-1 min-h-[44px] rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-bold text-slate-700 dark:text-slate-300 cursor-pointer"
               >
                 {lang === "te" ? "రద్దు" : "Cancel"}
               </button>
               <button
-                onClick={() => handleRestoreCloud(confirmRestoreCloud)}
-                className="flex-1 py-2.5 rounded-xl bg-blue-600 text-white font-bold text-xs cursor-pointer hover:bg-blue-700"
+                type="button"
+                disabled={encryptBusy}
+                onClick={() => void handleConfirmEncryptedExport()}
+                className="flex-1 min-h-[44px] rounded-xl bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-xs font-black cursor-pointer disabled:opacity-50"
               >
-                {lang === "te" ? "నిర్ధారించి రీస్టోర్ చేయి" : "Confirm & Restore"}
+                {encryptBusy
+                  ? lang === "te"
+                    ? "లాక్ అవుతోంది..."
+                    : "Encrypting..."
+                  : lang === "te"
+                  ? "డౌన్‌లోడ్ చేయి"
+                  : "Encrypt & Download"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Decrypt Encrypted Backup Modal */}
+      {pendingEncryptedFile !== null && (
+        <div className="fixed inset-0 bg-slate-900/60 z-50 flex items-center justify-center p-4">
+          <div
+            ref={decryptDialogRef}
+            role="dialog"
+            aria-modal="true"
+            aria-label={lang === "te" ? "ఎన్‌క్రిప్టెడ్ బ్యాకప్ అన్‌లాక్" : "Unlock Encrypted Backup"}
+            tabIndex={-1}
+            className="rounded-3xl p-6 max-w-sm w-full shadow-2xl bg-white dark:bg-[#131B2E] border border-slate-200 dark:border-slate-800 space-y-3 outline-none"
+          >
+            <h3 className="font-black text-base text-slate-900 dark:text-slate-100">
+              {lang === "te" ? "ఎన్‌క్రిప్టెడ్ బ్యాకప్ అన్‌లాక్ చేయండి" : "Unlock Encrypted Backup"}
+            </h3>
+            <p className="text-xs text-slate-600 dark:text-slate-400">
+              {lang === "te"
+                ? "బ్యాకప్ ఫైల్ ప్రివ్యూ చూడటానికి పాస్‌ఫ్రేజ్ నమోదు చేయండి."
+                : "Enter the passphrase used when exporting this encrypted backup file."}
+            </p>
+            <input
+              type="password"
+              value={decryptPassphrase}
+              onChange={(e) => setDecryptPassphrase(e.target.value)}
+              placeholder={lang === "te" ? "పాస్‌ఫ్రేజ్..." : "Passphrase..."}
+              className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-sm text-slate-900 dark:text-slate-100"
+            />
+            {decryptError && (
+              <div className="text-xs font-bold text-rose-600">{decryptError}</div>
+            )}
+            <div className="flex gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setPendingEncryptedFile(null)}
+                className="flex-1 min-h-[44px] rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-bold text-slate-700 dark:text-slate-300 cursor-pointer"
+              >
+                {lang === "te" ? "రద్దు" : "Cancel"}
+              </button>
+              <button
+                type="button"
+                disabled={decryptBusy}
+                onClick={() => void handleUnlockEncryptedFile()}
+                className="flex-1 min-h-[44px] rounded-xl bg-blue-600 text-white text-xs font-black cursor-pointer disabled:opacity-50"
+              >
+                {decryptBusy
+                  ? lang === "te"
+                    ? "తెరుస్తోంది..."
+                    : "Decrypting..."
+                  : lang === "te"
+                  ? "ప్రివ్యూ చూడండి"
+                  : "Decrypt & Preview"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Local / Decrypted Restore Preview Modal (with Staging Verification) */}
+      {pendingLocalRestore && (
+        <div className="fixed inset-0 bg-slate-900/60 z-50 flex items-center justify-center p-4">
+          <div
+            ref={localRestoreDialogRef}
+            role="dialog"
+            aria-modal="true"
+            aria-label={lang === "te" ? "రీస్టోర్ ప్రివ్యూ" : "Confirm Staged Restore"}
+            tabIndex={-1}
+            className="rounded-3xl p-6 max-w-sm w-full shadow-2xl bg-white dark:bg-[#131B2E] border border-slate-200 dark:border-slate-800 space-y-3 outline-none"
+          >
+            <h3 className="font-black text-base text-slate-900 dark:text-slate-100">
+              {lang === "te" ? "రీస్టోర్ ప్రివ్యూ నిర్ధారించండి" : "Confirm Staged Restore"}
+            </h3>
+            <div className="text-xs text-slate-500">{pendingLocalRestore.sourceLabel}</div>
+            {pendingLocalRestore.isLegacyPlaintext && (
+              <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 text-amber-800 dark:text-amber-300 text-[11px] font-semibold">
+                {lang === "te"
+                  ? "లెగసీ అన్‌ఎన్‌క్రిప్టెడ్ JSON ఫైల్. భవిష్యత్తులో AES-256 బ్యాకప్ వాడండి."
+                  : "Legacy plaintext JSON file detected. Prefer AES-256 encrypted backups going forward."}
+              </div>
+            )}
+            <div className="rounded-2xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 p-3 text-[11px] space-y-1.5">
+              <div className="flex justify-between font-black text-slate-500">
+                <span>{lang === "te" ? "వివరాలు" : "Metric"}</span>
+                <span>{lang === "te" ? "ప్రస్తుతం → కొత్తది" : "Current → Incoming"}</span>
+              </div>
+              <div className="flex justify-between">
+                <span>{lang === "te" ? "గ్రామాలు" : "Villages"}</span>
+                <span className="font-bold">
+                  {pendingLocalRestore.preview.current.villagesCount} →{" "}
+                  {pendingLocalRestore.preview.incoming.villagesCount}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span>{lang === "te" ? "ఖాతాదారులు" : "Borrowers"}</span>
+                <span className="font-bold">
+                  {pendingLocalRestore.preview.current.borrowersCount} →{" "}
+                  {pendingLocalRestore.preview.incoming.borrowersCount}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span>{lang === "te" ? "ఖర్చులు" : "Expenses"}</span>
+                <span className="font-bold">
+                  {pendingLocalRestore.preview.current.expensesCount} →{" "}
+                  {pendingLocalRestore.preview.incoming.expensesCount}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span>{lang === "te" ? "ఇచ్చిన అప్పు" : "Total Lent"}</span>
+                <span className="font-bold">
+                  ₹{pendingLocalRestore.preview.current.totalLent.toLocaleString("en-IN")} → ₹
+                  {pendingLocalRestore.preview.incoming.totalLent.toLocaleString("en-IN")}
+                </span>
+              </div>
+            </div>
+            {pendingLocalRestore.warnings.length > 0 && (
+              <ul className="list-disc pl-4 text-[11px] text-amber-700 dark:text-amber-300 space-y-0.5">
+                {pendingLocalRestore.warnings.map((w, i) => (
+                  <li key={i}>{w}</li>
+                ))}
+              </ul>
+            )}
+            <div className="flex gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setPendingLocalRestore(null)}
+                className="flex-1 min-h-[44px] rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-bold text-slate-700 dark:text-slate-300 cursor-pointer"
+              >
+                {lang === "te" ? "రద్దు" : "Cancel"}
+              </button>
+              <button
+                type="button"
+                disabled={restoringStaged}
+                onClick={() => void handleConfirmLocalRestore()}
+                className="flex-1 min-h-[44px] rounded-xl bg-blue-600 text-white text-xs font-black cursor-pointer disabled:opacity-50"
+              >
+                {restoringStaged
+                  ? lang === "te"
+                    ? "ధృవీకరిస్తోంది..."
+                    : "Staging..."
+                  : lang === "te"
+                  ? "ధృవీకరించి రీస్టోర్ చేయి"
+                  : "Verify & Restore"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Chunked Cloud Restore Confirmation Modal */}
+      {confirmRestoreChunked && (
+        <div className="fixed inset-0 bg-slate-900/60 z-50 flex items-center justify-center p-4">
+          <div
+            ref={chunkedRestoreDialogRef}
+            role="dialog"
+            aria-modal="true"
+            aria-label={lang === "te" ? "చంక్డ్ స్నాప్‌షాట్ రీస్టోర్" : "Restore Chunked Snapshot"}
+            tabIndex={-1}
+            className="rounded-3xl p-6 max-w-sm w-full text-center shadow-2xl bg-white dark:bg-[#131B2E] border border-slate-200 dark:border-slate-800 space-y-3 outline-none"
+          >
+            <h3 className="font-black text-base text-slate-900 dark:text-slate-100">
+              {lang === "te" ? "చంక్డ్ స్నాప్‌షాట్ రీస్టోర్ చేయాలా?" : "Restore Chunked Snapshot?"}
+            </h3>
+            <p className="text-xs text-slate-600 dark:text-slate-400">
+              {confirmRestoreChunked.chunkCount} verified chunks ·{" "}
+              {confirmRestoreChunked.counts.villagesCount} villages ·{" "}
+              {confirmRestoreChunked.counts.expensesCount} expenses
+            </p>
+            <div className="flex gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setConfirmRestoreChunked(null)}
+                className="flex-1 min-h-[44px] rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-bold text-slate-700 dark:text-slate-300 cursor-pointer"
+              >
+                {lang === "te" ? "రద్దు" : "Cancel"}
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleRestoreChunkedCloud(confirmRestoreChunked)}
+                className="flex-1 min-h-[44px] rounded-xl bg-blue-600 text-white text-xs font-black cursor-pointer"
+              >
+                {lang === "te" ? "నిర్ధారించి రీస్టోర్" : "Verify & Restore"}
               </button>
             </div>
           </div>
@@ -2579,8 +3410,18 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
           </div>
 
           {deleteVillageConfirm && (
-            <div className="fixed inset-0 bg-slate-900/60 z-50 flex items-center justify-center p-4">
-              <div className="rounded-3xl p-6 max-w-xs w-full text-center shadow-2xl bg-white dark:bg-[#131B2E] border border-slate-200 dark:border-slate-800">
+            <div
+              className="fixed inset-0 bg-slate-900/60 z-50 flex items-center justify-center p-4"
+              onClick={(e) => e.target === e.currentTarget && setDeleteVillageConfirm(null)}
+            >
+              <div
+                ref={deleteVillageDialogRef}
+                role="dialog"
+                aria-modal="true"
+                aria-label={lang === "te" ? "గ్రామాన్ని తొలగించాలా?" : "Remove Village?"}
+                tabIndex={-1}
+                className="rounded-3xl p-6 max-w-xs w-full text-center shadow-2xl bg-white dark:bg-[#131B2E] border border-slate-200 dark:border-slate-800 outline-none"
+              >
                 <div className="w-12 h-12 rounded-full bg-red-100 dark:bg-red-950 text-red-600 flex items-center justify-center mx-auto mb-3">
                   <AlertTriangle className="w-6 h-6" />
                 </div>
@@ -3569,7 +4410,12 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
           onClick={() => setShowPwaGuide(false)}
         >
           <div
-            className="bg-white dark:bg-[#131B2E] rounded-3xl p-6 max-w-sm w-full border border-slate-200 dark:border-slate-800 shadow-2xl space-y-4"
+            ref={pwaGuideDialogRef}
+            role="dialog"
+            aria-modal="true"
+            aria-label={lang === "te" ? "ఫోన్‌లో యాప్‌ను ఇన్‌స్టాల్ చేయండి" : "Install Mobile App (PWA)"}
+            tabIndex={-1}
+            className="bg-white dark:bg-[#131B2E] rounded-3xl p-6 max-w-sm w-full border border-slate-200 dark:border-slate-800 shadow-2xl space-y-4 outline-none"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="w-12 h-12 rounded-2xl bg-amber-100 dark:bg-amber-900/40 text-amber-600 dark:text-amber-400 flex items-center justify-center mx-auto">
@@ -3642,7 +4488,12 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
           onClick={() => setShowClearModal(false)}
         >
           <div
-            className="rounded-3xl p-6 max-w-sm w-full bg-white dark:bg-[#131B2E] border border-slate-200 dark:border-slate-800 shadow-2xl space-y-4"
+            ref={clearAllDialogRef}
+            role="dialog"
+            aria-modal="true"
+            aria-label={lang === "te" ? "అన్ని డేటా క్లియర్ చేయాలా?" : "Clear All Ledger Data?"}
+            tabIndex={-1}
+            className="rounded-3xl p-6 max-w-sm w-full bg-white dark:bg-[#131B2E] border border-slate-200 dark:border-slate-800 shadow-2xl space-y-4 outline-none"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="w-12 h-12 rounded-full bg-red-100 dark:bg-red-950/60 text-red-600 flex items-center justify-center mx-auto">

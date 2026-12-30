@@ -11,7 +11,7 @@ export type RepaymentFrequency = "weekly" | "daily" | "monthly";
 export type LoanEntryMode = "principal_interest" | "principal_total" | "total_only";
 
 export type PaymentStatus = "paid" | "skip" | "short" | "extra";
-export type PaymentMethod = "cash" | "phonepe" | "online";
+export type PaymentMethod = "cash" | "phonepe" | "online" | "split";
 
 export interface HistoryEntry {
   date: string; // YYYY-MM-DD
@@ -19,6 +19,8 @@ export interface HistoryEntry {
   amtPaid: number;
   note?: string;
   payMethod?: PaymentMethod;
+  cashAmt?: number;
+  digitalAmt?: number;
   extraAmt?: number;
   isSettlement?: boolean;
   discountAmt?: number;
@@ -88,6 +90,8 @@ export interface CollectionEntry {
   status: PaymentStatus;
   amtPaid: number;
   payMethod?: PaymentMethod;
+  cashAmt?: number;
+  digitalAmt?: number;
   note?: string;
   extraAmt?: number;
   receiptSent?: boolean;
@@ -122,6 +126,12 @@ export interface CollectionRecord {
   newLoans: number;
   personalUse: number;
   savedAt: string;
+  closedLocked?: boolean;
+  closedAt?: string;
+  reopenedAt?: string;
+  reopenReason?: string;
+  cashCounted?: number;
+  cashVariance?: number;
 }
 
 export interface ExpenseItem {

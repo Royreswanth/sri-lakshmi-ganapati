@@ -1,9 +1,8 @@
 // LineBook Pro - Village Finance Offline Service Worker
-const CACHE_NAME = 'slg-pwa-v3';
+const CACHE_NAME = 'slg-pwa-v4';
 const PRECACHE_ASSETS = [
   '/',
   '/index.html',
-  '/manifest.json',
   '/manifest.webmanifest',
   '/icon.svg',
   '/pwa-192x192.png',

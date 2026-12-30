@@ -28,6 +28,7 @@ import {
   UserCheck,
 } from "lucide-react";
 import { sanitizeOwnerName } from "../utils/storage";
+import { useDialogA11y } from "../hooks/useDialogA11y";
 import {
   Borrower,
   Village,
@@ -100,6 +101,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({
 }) => {
   const [showBalance, setShowBalance] = useState(true);
   const [personalModal, setPersonalModal] = useState(false);
+  const personalDialogRef = useDialogA11y({ open: personalModal, onClose: () => setPersonalModal(false) });
   const [personalAmt, setPersonalAmt] = useState("");
   const [personalNote, setPersonalNote] = useState("");
   const [selectedWeekDetail, setSelectedWeekDetail] = useState<string | null>(null);
@@ -1042,12 +1044,21 @@ export const HomeTab: React.FC<HomeTabProps> = ({
           className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in duration-200"
           onClick={(e) => e.target === e.currentTarget && setPersonalModal(false)}
         >
-          <div className="w-full max-w-sm rounded-3xl p-5 bg-white dark:bg-[#131B2E] border border-slate-200 dark:border-slate-800 shadow-2xl space-y-4">
+          <div
+            ref={personalDialogRef}
+            role="dialog"
+            aria-modal="true"
+            aria-label={lang === "te" ? "వ్యక్తిగత ఖర్చు నమోదు" : "Record Personal Cash"}
+            tabIndex={-1}
+            className="w-full max-w-sm rounded-3xl p-5 bg-white dark:bg-[#131B2E] border border-slate-200 dark:border-slate-800 shadow-2xl space-y-4 outline-none"
+          >
             <div className="flex items-center justify-between">
               <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
                 {lang === "te" ? "వ్యక్తిగత ఖర్చు నమోదు" : "Record Personal Cash"}
               </h3>
               <button
+                type="button"
+                aria-label={lang === "te" ? "మూసివేయి" : "Close"}
                 onClick={() => setPersonalModal(false)}
                 className="w-8 h-8 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-500 flex items-center justify-center cursor-pointer hover:bg-slate-200"
               >

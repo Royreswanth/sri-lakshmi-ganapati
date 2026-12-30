@@ -24,10 +24,17 @@ export const UTF8_BOM = "\uFEFF";
 
 /**
  * Escapes a single CSV value safely for Excel & Google Sheets (preserving Telugu Unicode & numbers)
+ * and prevents spreadsheet formula injection (leading =, +, -, @, tab, CR on text fields).
  */
 export function escapeCsvCell(value: unknown): string {
   if (value === null || value === undefined) return "";
-  const str = String(value);
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? String(value) : "";
+  }
+  let str = String(value);
+  if (/^[=+\-@\t\r]/.test(str)) {
+    str = `'${str}`;
+  }
   if (/[",\r\n]/.test(str)) {
     return `"${str.replace(/"/g, '""')}"`;
   }

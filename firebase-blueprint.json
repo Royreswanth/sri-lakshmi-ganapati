@@ -309,6 +309,176 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "ChunkedBackupManifest": {
+      "title": "Chunked Backup Manifest",
+      "description": "Two-phase commit manifest coordinating immutable native Firestore backup chunks for books exceeding single-document limits (500+ villages / 5,000+ expenses).",
+      "type": "object",
+      "properties": {
+        "backupId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "businessName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "deviceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "exportedAt": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 40
+        },
+        "schemaVersion": {
+          "type": "number"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["uploading", "complete", "failed"]
+        },
+        "auto": {
+          "type": "boolean"
+        },
+        "chunkCount": {
+          "type": "number"
+        },
+        "chunkIds": {
+          "type": "array"
+        },
+        "totalBytes": {
+          "type": "number"
+        },
+        "totalLent": {
+          "type": "number"
+        },
+        "counts": {
+          "type": "object"
+        },
+        "rootChecksumSha256": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "backupId",
+        "ownerId",
+        "businessName",
+        "deviceId",
+        "exportedAt",
+        "schemaVersion",
+        "status",
+        "auto",
+        "chunkCount",
+        "chunkIds",
+        "totalBytes",
+        "totalLent",
+        "counts",
+        "rootChecksumSha256",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "BackupChunk": {
+      "title": "Immutable Backup Chunk",
+      "description": "Single SHA-256 verified native Map/List slice belonging to a parent ChunkedBackupManifest.",
+      "type": "object",
+      "properties": {
+        "chunkId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "backupId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "chunkIndex": {
+          "type": "number"
+        },
+        "totalChunks": {
+          "type": "number"
+        },
+        "section": {
+          "type": "string",
+          "enum": [
+            "villages",
+            "borrowers_map",
+            "collections_map",
+            "expenses",
+            "new_loans",
+            "personal_log",
+            "opening_balances_map",
+            "meta_keys"
+          ]
+        },
+        "items": {
+          "type": "array"
+        },
+        "entries": {
+          "type": "object"
+        },
+        "byteLength": {
+          "type": "number"
+        },
+        "checksumSha256": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "schemaVersion": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "chunkId",
+        "backupId",
+        "ownerId",
+        "chunkIndex",
+        "totalChunks",
+        "section",
+        "byteLength",
+        "checksumSha256",
+        "schemaVersion",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -327,6 +497,14 @@
     "/device_grants/{deviceId}": {
       "schema": { "$ref": "#/entities/DeviceGrant" },
       "description": "Zero-PII device-code approval records writable strictly by admin and get-only by exact 13-char Device ID."
+    },
+    "/users/{userId}/backup_manifests/{backupId}": {
+      "schema": { "$ref": "#/entities/ChunkedBackupManifest" },
+      "description": "Draft staging path: owner-only chunked backup manifest with terminal status lock after upload completes."
+    },
+    "/users/{userId}/backup_manifests/{backupId}/chunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/BackupChunk" },
+      "description": "Draft staging path: owner-only immutable native Map/List backup chunks verified via SHA-256."
     }
   }
 }

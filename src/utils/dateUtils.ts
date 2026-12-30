@@ -64,6 +64,49 @@ export function getTodayStr(d = new Date()): string {
 }
 
 /**
+ * Returns YYYY-MM-DD strictly in India Standard Time (Asia/Kolkata, UTC+5:30).
+ * Falls back safely to local device date if Intl timezone data is unavailable.
+ */
+export function getIndiaTodayStr(d = new Date()): string {
+  try {
+    const parts = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Kolkata",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).formatToParts(d);
+    const y = parts.find((p) => p.type === "year")?.value;
+    const m = parts.find((p) => p.type === "month")?.value;
+    const day = parts.find((p) => p.type === "day")?.value;
+    if (y && m && day) {
+      return `${y}-${m}-${day}`;
+    }
+  } catch {
+    // Fallback below
+  }
+  return getTodayStr(d);
+}
+
+/**
+ * Validates that a string is a real calendar date formatted as YYYY-MM-DD.
+ */
+export function isValidIsoDate(dateStr: string): boolean {
+  if (typeof dateStr !== "string") return false;
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr.trim());
+  if (!match) return false;
+  const y = Number(match[1]);
+  const m = Number(match[2]);
+  const d = Number(match[3]);
+  if (y < 1900 || y > 2100 || m < 1 || m > 12 || d < 1 || d > 31) return false;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return (
+    dt.getUTCFullYear() === y &&
+    dt.getUTCMonth() === m - 1 &&
+    dt.getUTCDate() === d
+  );
+}
+
+/**
  * Parse YYYY-MM-DD as local date object without timezone shifts
  */
 export function parseLocalDate(dateStr: string): Date {

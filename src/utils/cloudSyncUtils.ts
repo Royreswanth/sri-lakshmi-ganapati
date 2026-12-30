@@ -111,9 +111,7 @@ export function buildSanitizedLedgerMap(payload: BackupPayload): Record<string, 
     }
   }
 
-  if (typeof rawKeys.slg_pin === "string" && /^[0-9]{4}$/.test(rawKeys.slg_pin)) {
-    ledger.slg_pin = rawKeys.slg_pin;
-  }
+  // Never upload local device unlock PINs or credentials inside cloud backups (Phase 3.3)
 
   if (rawKeys.slg_lang === "en" || rawKeys.slg_lang === "te") {
     ledger.slg_lang = rawKeys.slg_lang;

@@ -18,6 +18,7 @@ import {
   isBorrowerReceiptDisabled,
   getWhatsAppRules,
 } from "../utils/whatsapp";
+import { useDialogA11y } from "../hooks/useDialogA11y";
 
 interface WhatsAppReceiptModalProps {
   borrower: Borrower | null;
@@ -26,6 +27,8 @@ interface WhatsAppReceiptModalProps {
   amtPaid: number;
   status: PaymentStatus;
   payMethod: PaymentMethod;
+  cashAmt?: number;
+  digitalAmt?: number;
   note?: string;
   extraAmt?: number;
   remainingBal: number;
@@ -44,6 +47,8 @@ export const WhatsAppReceiptModal: React.FC<WhatsAppReceiptModalProps> = ({
   amtPaid,
   status,
   payMethod,
+  cashAmt,
+  digitalAmt,
   note = "",
   extraAmt = 0,
   remainingBal,
@@ -56,12 +61,16 @@ export const WhatsAppReceiptModal: React.FC<WhatsAppReceiptModalProps> = ({
 }) => {
   const [copied, setCopied] = useState(false);
   const [phoneInput, setPhoneInput] = useState(borrower?.phone || "");
-
-  if (!borrower) return null;
-
   const rules = getWhatsAppRules();
-  const isReceiptDisabled = isBorrowerReceiptDisabled(borrower, villageId, rules);
-  if (isReceiptDisabled) return null;
+  const isReceiptDisabled = borrower
+    ? isBorrowerReceiptDisabled(borrower, villageId, rules)
+    : true;
+  const dialogRef = useDialogA11y({
+    open: Boolean(borrower) && !isReceiptDisabled,
+    onClose,
+  });
+
+  if (!borrower || isReceiptDisabled) return null;
 
   const currentPhone = phoneInput || borrower.phone || "";
   const cleanPhone = normalizePhoneNumber(currentPhone);
@@ -74,6 +83,8 @@ export const WhatsAppReceiptModal: React.FC<WhatsAppReceiptModalProps> = ({
     villageName,
     businessName: profile.businessName,
     payMethod,
+    cashAmt,
+    digitalAmt,
     note,
     extraAmt,
     remainingBal,
@@ -127,8 +138,18 @@ export const WhatsAppReceiptModal: React.FC<WhatsAppReceiptModalProps> = ({
   const freqPrefix = getFrequencyShortPrefix(borrower.repaymentFreq);
 
   return (
-    <div className="fixed inset-0 bg-slate-900/70 backdrop-blur-xs z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 animate-fadeIn">
-      <div className="bg-white dark:bg-[#131B2E] w-full max-w-md rounded-t-3xl sm:rounded-3xl p-5 shadow-2xl max-h-[94vh] overflow-y-auto space-y-4 border border-slate-200 dark:border-slate-800">
+    <div
+      className="fixed inset-0 bg-slate-900/70 backdrop-blur-xs z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 animate-fadeIn"
+      onClick={(e) => e.target === e.currentTarget && onClose()}
+    >
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label={lang === "te" ? "వాట్సాప్ రశీదు పంపండి" : "Send WhatsApp Receipt"}
+        tabIndex={-1}
+        className="bg-white dark:bg-[#131B2E] w-full max-w-md rounded-t-3xl sm:rounded-3xl p-5 shadow-2xl max-h-[94vh] overflow-y-auto space-y-4 border border-slate-200 dark:border-slate-800 outline-none"
+      >
         {/* Header */}
         <div className="flex items-center justify-between border-b border-slate-200/80 dark:border-slate-800 pb-3">
           <div className="flex items-center gap-2.5">
@@ -145,6 +166,8 @@ export const WhatsAppReceiptModal: React.FC<WhatsAppReceiptModalProps> = ({
             </div>
           </div>
           <button
+            type="button"
+            aria-label={lang === "te" ? "మూసివేయి" : "Close"}
             onClick={onClose}
             className="w-8 h-8 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-500 flex items-center justify-center hover:bg-slate-200 cursor-pointer"
           >

@@ -1,0 +1,241 @@
+// DRAFT RULES FOR STAGING REVIEW ONLY — DO NOT DEPLOY DIRECTLY TO PRODUCTION
+// Adds owner-scoped chunked cloud backup manifests and immutable chunks under:
+//   /users/{userId}/backup_manifests/{backupId}
+//   /users/{userId}/backup_manifests/{backupId}/chunks/{chunkId}
+// Hardened against Red Team Audit (Phase 4):
+// - Zero raw JSON string blobs (native Maps/Lists only)
+// - Non-negative numeric count validation for all 6 count fields
+// - Exclusive items XOR entries check per chunk
+// - Parent /users/{userId} Master Gate check via existsAfter/getAfter on create
+// - Terminal state lock once manifest status == 'complete' (or 'failed')
+// - Immutable chunks (allow update: if false) + SHA-256 hex check + server request.time
+
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Default Deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() { return request.resource.data; }
+    function existing() { return resource.data; }
+    function isSignedIn() { return request.auth != null; }
+    function isVerifiedUser() { return isSignedIn() && request.auth.token.email_verified == true; }
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+    function isValidSha256(s) {
+      return s is string && s.size() == 64 && s.matches('^[a-f0-9]{64}$');
+    }
+    function isNonNegCount(n, maxVal) {
+      return n is number && n >= 0 && n <= maxVal;
+    }
+
+    function isValidChunkedManifest(data, userId, backupId) {
+      return data.keys().hasAll([
+          'backupId',
+          'ownerId',
+          'businessName',
+          'deviceId',
+          'exportedAt',
+          'schemaVersion',
+          'status',
+          'auto',
+          'chunkCount',
+          'chunkIds',
+          'totalBytes',
+          'totalLent',
+          'counts',
+          'rootChecksumSha256',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'backupId',
+          'ownerId',
+          'businessName',
+          'deviceId',
+          'exportedAt',
+          'schemaVersion',
+          'status',
+          'auto',
+          'chunkCount',
+          'chunkIds',
+          'totalBytes',
+          'totalLent',
+          'counts',
+          'rootChecksumSha256',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.backupId is string && data.backupId == backupId && isValidId(data.backupId)
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+        && data.businessName is string && data.businessName.size() >= 1 && data.businessName.size() <= 120
+        && data.deviceId is string && data.deviceId.size() >= 1 && data.deviceId.size() <= 64 && isValidId(data.deviceId)
+        && data.exportedAt is string && data.exportedAt.size() >= 10 && data.exportedAt.size() <= 40
+        && data.schemaVersion is number && data.schemaVersion >= 1 && data.schemaVersion <= 10
+        && data.status is string && data.status in ['uploading', 'complete', 'failed']
+        && data.auto is bool
+        && data.chunkCount is number && data.chunkCount >= 1 && data.chunkCount <= 500
+        && data.chunkIds is list && data.chunkIds.size() == data.chunkCount
+        && data.chunkIds[0] is string && isValidId(data.chunkIds[0])
+        && data.totalBytes is number && data.totalBytes >= 0 && data.totalBytes <= 100000000
+        && data.totalLent is number && data.totalLent >= 0 && data.totalLent <= 1000000000
+        && data.counts is map
+        && data.counts.keys().hasAll([
+          'villagesCount',
+          'borrowersCount',
+          'collectionsCount',
+          'expensesCount',
+          'newLoansCount',
+          'personalCount'
+        ])
+        && data.counts.keys().hasOnly([
+          'villagesCount',
+          'borrowersCount',
+          'collectionsCount',
+          'expensesCount',
+          'newLoansCount',
+          'personalCount'
+        ])
+        && isNonNegCount(data.counts.villagesCount, 100000)
+        && isNonNegCount(data.counts.borrowersCount, 1000000)
+        && isNonNegCount(data.counts.collectionsCount, 1000000)
+        && isNonNegCount(data.counts.expensesCount, 1000000)
+        && isNonNegCount(data.counts.newLoansCount, 1000000)
+        && isNonNegCount(data.counts.personalCount, 1000000)
+        && isValidSha256(data.rootChecksumSha256)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBackupChunk(data, userId, backupId, chunkId) {
+      return data.keys().hasAll([
+          'chunkId',
+          'backupId',
+          'ownerId',
+          'chunkIndex',
+          'totalChunks',
+          'section',
+          'byteLength',
+          'checksumSha256',
+          'schemaVersion',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'chunkId',
+          'backupId',
+          'ownerId',
+          'chunkIndex',
+          'totalChunks',
+          'section',
+          'items',
+          'entries',
+          'byteLength',
+          'checksumSha256',
+          'schemaVersion',
+          'createdAt'
+        ])
+        && data.chunkId is string && data.chunkId == chunkId && isValidId(data.chunkId)
+        && data.backupId is string && data.backupId == backupId && isValidId(data.backupId)
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+        && data.chunkIndex is number && data.chunkIndex >= 0 && data.chunkIndex < data.totalChunks
+        && data.totalChunks is number && data.totalChunks >= 1 && data.totalChunks <= 500
+        && data.section is string && data.section in [
+          'villages',
+          'borrowers_map',
+          'collections_map',
+          'expenses',
+          'new_loans',
+          'personal_log',
+          'opening_balances_map',
+          'meta_keys'
+        ]
+        && (('items' in data) != ('entries' in data))
+        && (!('items' in data) || (data.items is list && data.items.size() <= 5000))
+        && (!('entries' in data) || data.entries is map)
+        && data.byteLength is number && data.byteLength >= 0 && data.byteLength <= 500000
+        && isValidSha256(data.checksumSha256)
+        && data.schemaVersion is number && data.schemaVersion >= 1 && data.schemaVersion <= 10
+        && data.createdAt is timestamp;
+    }
+
+    // Master Gate: Chunked Backup Manifests (Terminal-state lock once status == 'complete' or 'failed')
+    match /users/{userId}/backup_manifests/{backupId} {
+      allow get: if isValidId(userId)
+        && isValidId(backupId)
+        && isOwner(userId)
+        && existing().ownerId == request.auth.uid
+        && get(/databases/$(database)/documents/users/$(userId)).data.ownerId == request.auth.uid;
+
+      allow list: if isOwner(userId)
+        && resource.data.ownerId == request.auth.uid;
+
+      allow create: if isValidId(userId)
+        && isValidId(backupId)
+        && isOwner(userId)
+        && isValidChunkedManifest(incoming(), userId, backupId)
+        && incoming().status == 'uploading'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/users/$(userId))
+        && getAfter(/databases/$(database)/documents/users/$(userId)).data.ownerId == request.auth.uid;
+
+      // Only allowed to transition from 'uploading' -> 'complete' | 'failed'; terminal lock afterwards
+      allow update: if isValidId(userId)
+        && isValidId(backupId)
+        && isOwner(userId)
+        && isValidChunkedManifest(incoming(), userId, backupId)
+        && existing().status == 'uploading'
+        && incoming().status in ['complete', 'failed']
+        && incoming().ownerId == existing().ownerId
+        && incoming().backupId == existing().backupId
+        && incoming().rootChecksumSha256 == existing().rootChecksumSha256
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+
+      allow delete: if isValidId(userId)
+        && isValidId(backupId)
+        && isOwner(userId)
+        && existing().ownerId == request.auth.uid
+        && get(/databases/$(database)/documents/users/$(userId)).data.ownerId == request.auth.uid;
+
+      // Immutable chunk subcollection (Master Gate checks parent manifest ownership)
+      match /chunks/{chunkId} {
+        allow get: if isValidId(userId)
+          && isValidId(backupId)
+          && isValidId(chunkId)
+          && isOwner(userId)
+          && existing().ownerId == request.auth.uid
+          && get(/databases/$(database)/documents/users/$(userId)/backup_manifests/$(backupId)).data.ownerId == request.auth.uid;
+
+        allow list: if isOwner(userId)
+          && resource.data.ownerId == request.auth.uid
+          && get(/databases/$(database)/documents/users/$(userId)/backup_manifests/$(backupId)).data.ownerId == request.auth.uid;
+
+        allow create: if isValidId(userId)
+          && isValidId(backupId)
+          && isValidId(chunkId)
+          && isOwner(userId)
+          && isValidBackupChunk(incoming(), userId, backupId, chunkId)
+          && incoming().createdAt == request.time
+          && get(/databases/$(database)/documents/users/$(userId)/backup_manifests/$(backupId)).data.ownerId == request.auth.uid
+          && get(/databases/$(database)/documents/users/$(userId)/backup_manifests/$(backupId)).data.status == 'uploading';
+
+        allow update: if false;
+
+        allow delete: if isValidId(userId)
+          && isValidId(backupId)
+          && isValidId(chunkId)
+          && isOwner(userId)
+          && existing().ownerId == request.auth.uid
+          && get(/databases/$(database)/documents/users/$(userId)/backup_manifests/$(backupId)).data.ownerId == request.auth.uid;
+      }
+    }
+  }
+}

@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import { Receipt, Plus, Trash2, Fuel, Car, Utensils, Home, Package } from "lucide-react";
 import { ExpenseItem, Language } from "../types";
 import { formatCurrency, formatDateIN, getTodayStr } from "../utils/dateUtils";
+import { useDialogA11y } from "../hooks/useDialogA11y";
 
 interface ExpensesTabProps {
   expenses: ExpenseItem[];
@@ -17,6 +18,7 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({
   lang,
 }) => {
   const [showAdd, setShowAdd] = useState(false);
+  const addDialogRef = useDialogA11y({ open: showAdd, onClose: () => setShowAdd(false) });
   const [desc, setDesc] = useState("");
   const [amt, setAmt] = useState("");
   const [cat, setCat] = useState<ExpenseItem["cat"]>("travel");
@@ -147,7 +149,14 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({
           className="fixed inset-0 bg-black/60 backdrop-blur-xs z-50 flex items-end sm:items-center justify-center p-0 sm:p-4"
           onClick={(e) => e.target === e.currentTarget && setShowAdd(false)}
         >
-          <div className="bg-white dark:bg-[#131B2E] border border-slate-200 dark:border-slate-800 w-full max-w-md rounded-t-3xl sm:rounded-3xl p-5 shadow-2xl">
+          <div
+            ref={addDialogRef}
+            role="dialog"
+            aria-modal="true"
+            aria-label={lang === "te" ? "ఖర్చు నమోదు చేయండి" : "Add Expense"}
+            tabIndex={-1}
+            className="bg-white dark:bg-[#131B2E] border border-slate-200 dark:border-slate-800 w-full max-w-md rounded-t-3xl sm:rounded-3xl p-5 shadow-2xl outline-none"
+          >
             <h3 className="text-base font-bold text-slate-900 dark:text-slate-100 mb-3 flex items-center gap-2">
               <Receipt className="w-5 h-5 text-rose-600 dark:text-rose-400" />
               <span>{lang === "te" ? "ఖర్చు నమోదు చేయండి" : "Add Expense"}</span>

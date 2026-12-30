@@ -45,6 +45,7 @@ import {
 } from "../utils/dateUtils";
 import {
   applyCollectionEntriesIdempotently,
+  buildReopenedCollectionRecord,
   computePreAppSkippedDefault,
   countElapsedInstallmentPeriods,
   getBorrowerSkippedCount,
@@ -53,8 +54,11 @@ import {
   getFrequencyShortPrefix,
   getVillageCollectionAccess,
   isBorrowerClosed,
+  reconcileAgentCashCount,
   resolveLoanTermsByMode,
+  resolvePaymentSplit,
   simulateBorrowerDraftEntry,
+  validateSplitPayment,
 } from "../utils/financeUtils";
 import {
   buildWhatsAppReceiptText,
@@ -73,6 +77,16 @@ import { WhatsAppReceiptModal } from "./WhatsAppReceiptModal";
 import { WhatsAppReminderCenter } from "./WhatsAppReminderCenter";
 import { BorrowerCalendarModal } from "./BorrowerCalendarModal";
 import { DateInputIN } from "./DateInputIN";
+import { useDialogA11y } from "../hooks/useDialogA11y";
+import {
+  CollectPayMethodModal,
+  CollectShortPaymentModal,
+  CollectExtraPaymentModal,
+} from "./CollectPaymentModals";
+import {
+  CollectCashCloseModal,
+  CollectReopenModal,
+} from "./CollectClosingModals";
 
 interface CollectTabProps {
   data: { villages: Village[]; borrowers: Record<string, Borrower[]> };
@@ -116,6 +130,12 @@ export const CollectTab: React.FC<CollectTabProps> = ({
   const [extraNote, setExtraNote] = useState("");
 
   const [cashCloseModal, setCashCloseModal] = useState(false);
+  const [splitModeOpen, setSplitModeOpen] = useState(false);
+  const [splitCashInput, setSplitCashInput] = useState("");
+  const [splitDigitalInput, setSplitDigitalInput] = useState("");
+  const [countedCashInput, setCountedCashInput] = useState("");
+  const [reopenModal, setReopenModal] = useState(false);
+  const [reopenReason, setReopenReason] = useState("");
 
   // WhatsApp Receipt & Reminder Modals
   const [receiptModalData, setReceiptModalData] = useState<{
@@ -123,6 +143,8 @@ export const CollectTab: React.FC<CollectTabProps> = ({
     amtPaid: number;
     status: PaymentStatus;
     payMethod: PaymentMethod;
+    cashAmt?: number;
+    digitalAmt?: number;
     note?: string;
     extraAmt?: number;
     remainingBal: number;
@@ -195,6 +217,43 @@ export const CollectTab: React.FC<CollectTabProps> = ({
   const [deleteConfirmBorrower, setDeleteConfirmBorrower] = useState<Borrower | null>(null);
   const [calendarModalBorrower, setCalendarModalBorrower] = useState<Borrower | null>(null);
 
+  const addVillageDialogRef = useDialogA11y({
+    open: addVillageModal,
+    onClose: () => setAddVillageModal(false),
+  });
+  const deleteBorrowerDialogRef = useDialogA11y({
+    open: Boolean(deleteConfirmBorrower),
+    onClose: () => setDeleteConfirmBorrower(null),
+  });
+  const editBorrowerDialogRef = useDialogA11y({
+    open: Boolean(editBorrowerModal),
+    onClose: () => setEditBorrowerModal(null),
+  });
+  const addBorrowerDialogRef = useDialogA11y({
+    open: addBorrowerModal,
+    onClose: () => setAddBorrowerModal(false),
+  });
+  const payMethodDialogRef = useDialogA11y({
+    open: Boolean(payModalBorrower),
+    onClose: () => setPayModalBorrower(null),
+  });
+  const shortPayDialogRef = useDialogA11y({
+    open: Boolean(shortModalBorrower),
+    onClose: () => setShortModalBorrower(null),
+  });
+  const extraPayDialogRef = useDialogA11y({
+    open: Boolean(extraModalBorrower),
+    onClose: () => setExtraModalBorrower(null),
+  });
+  const cashCloseDialogRef = useDialogA11y({
+    open: cashCloseModal,
+    onClose: () => setCashCloseModal(false),
+  });
+  const reopenDialogRef = useDialogA11y({
+    open: reopenModal,
+    onClose: () => setReopenModal(false),
+  });
+
   const t = translations[lang];
   const todayStr = getTodayStr();
   const todayEn = (getDayName(todayStr, "en") as DayOfWeek) || "Monday";
@@ -204,6 +263,21 @@ export const CollectTab: React.FC<CollectTabProps> = ({
   const getCollectionKey = (v: Village) => `${v.id}_${getCollectionAccess(v).targetDateStr}`;
   const selectedAccess = selectedVillage ? getCollectionAccess(selectedVillage) : null;
   const activeCollectionDate = selectedAccess?.targetDateStr || todayStr;
+  const existingCollectionRecord = selectedVillage
+    ? collections[getCollectionKey(selectedVillage)]
+    : undefined;
+  const isSheetLocked = Boolean(existingCollectionRecord?.closedLocked);
+
+  const guardSheetUnlocked = (): boolean => {
+    if (!isSheetLocked) return true;
+    showToast(
+      lang === "te"
+        ? "ఈ షీట్ లాక్ చేయబడింది — మార్పులు చేయడానికి 'రీ-ఓపెన్' నొక్కండి"
+        : "Sheet is closed & locked — reopen with a reason to edit",
+      "info"
+    );
+    return false;
+  };
 
   // Sorted borrowers for currently selected village (numerical by seqNo)
   const currentBorrowers = selectedVillage
@@ -232,21 +306,40 @@ export const CollectTab: React.FC<CollectTabProps> = ({
 
   // Status marking handlers
   const handlePaidClick = (b: Borrower) => {
+    if (!guardSheetUnlocked()) return;
     const existing = entries[b.id];
     if (existing && existing.status === "paid") {
       const copy = { ...entries };
       delete copy[b.id];
       setEntries(copy);
     } else {
+      setSplitModeOpen(false);
+      setSplitCashInput(String(Math.round(b.weeklyDue / 2)));
+      setSplitDigitalInput(String(b.weeklyDue - Math.round(b.weeklyDue / 2)));
       setPayModalBorrower(b);
     }
   };
 
-  const confirmPaidMethod = (method: PaymentMethod) => {
+  const confirmPaidMethod = (
+    method: PaymentMethod,
+    splitOverride?: { cashAmt: number; digitalAmt: number }
+  ) => {
     if (!payModalBorrower || !selectedVillage) return;
+    if (!guardSheetUnlocked()) return;
     const b = payModalBorrower;
     const amt = b.weeklyDue;
     const villageId = selectedVillage.id;
+
+    if (method === "split") {
+      const c = splitOverride ? splitOverride.cashAmt : parseInt(splitCashInput, 10) || 0;
+      const d = splitOverride ? splitOverride.digitalAmt : parseInt(splitDigitalInput, 10) || 0;
+      const check = validateSplitPayment(amt, c, d);
+      if (!check.ok) {
+        showToast(lang === "te" ? check.errorTe || "సరైన మొత్తం నమోదు చేయండి" : check.errorEn || "Invalid split", "error");
+        return;
+      }
+      splitOverride = { cashAmt: check.cashAmt, digitalAmt: check.digitalAmt };
+    }
 
     const rules = getWhatsAppRules();
     const canAuto = canAutoSendReceipt(b, villageId, rules);
@@ -256,6 +349,8 @@ export const CollectTab: React.FC<CollectTabProps> = ({
       status: "paid",
       amtPaid: amt,
       payMethod: method,
+      cashAmt: method === "split" ? splitOverride?.cashAmt : undefined,
+      digitalAmt: method === "split" ? splitOverride?.digitalAmt : undefined,
       receiptSent: canAuto,
     };
 
@@ -275,6 +370,8 @@ export const CollectTab: React.FC<CollectTabProps> = ({
         villageName: selectedVillage.name,
         businessName: profile.businessName,
         payMethod: method,
+        cashAmt: newEntry.cashAmt,
+        digitalAmt: newEntry.digitalAmt,
         remainingBal: sim.remainingBalance,
         lang,
       });
@@ -304,10 +401,12 @@ export const CollectTab: React.FC<CollectTabProps> = ({
       }
     }
 
+    setSplitModeOpen(false);
     setPayModalBorrower(null);
   };
 
   const handleSkipClick = (b: Borrower) => {
+    if (!guardSheetUnlocked()) return;
     const existing = entries[b.id];
     if (existing && existing.status === "skip") {
       const copy = { ...entries };
@@ -326,6 +425,7 @@ export const CollectTab: React.FC<CollectTabProps> = ({
   };
 
   const openShortModal = (b: Borrower) => {
+    if (!guardSheetUnlocked()) return;
     const existing = entries[b.id];
     setShortAmt(existing && existing.status === "short" ? String(existing.amtPaid) : "");
     setShortNote(existing?.note || "");
@@ -409,6 +509,7 @@ export const CollectTab: React.FC<CollectTabProps> = ({
   };
 
   const openExtraModal = (b: Borrower) => {
+    if (!guardSheetUnlocked()) return;
     const existing = entries[b.id];
     setExtraAmt(existing?.extraAmt ? String(existing.extraAmt) : "");
     setExtraNote(existing?.note || "");
@@ -500,8 +601,22 @@ export const CollectTab: React.FC<CollectTabProps> = ({
     activeOrMarkedBorrowers.length - (paidCount + skipCount + shortCount + extraCount)
   );
 
+  const { sheetCashTotal, sheetDigitalTotal } = Object.values(entries).reduce(
+    (acc, e) => {
+      if (e.status === "skip") return acc;
+      const split = resolvePaymentSplit(e);
+      acc.sheetCashTotal += split.cashAmt;
+      acc.sheetDigitalTotal += split.digitalAmt;
+      return acc;
+    },
+    { sheetCashTotal: 0, sheetDigitalTotal: 0 }
+  );
+
   // Apply entries to borrowers idempotently (Fixes D4, D5)
-  const applyEntriesToBorrowers = (personalVal: number = 0) => {
+  const applyEntriesToBorrowers = (
+    personalVal: number = 0,
+    closeOptions?: { lockSheet?: boolean; cashCounted?: number; cashVariance?: number }
+  ) => {
     if (!selectedVillage) return;
     const villageId = selectedVillage.id;
     const currentList = data.borrowers[villageId] || [];
@@ -528,21 +643,77 @@ export const CollectTab: React.FC<CollectTabProps> = ({
       newLoans: 0,
       personalUse: personalVal,
       savedAt: new Date().toISOString(),
+      closedLocked: closeOptions?.lockSheet ?? existingCollectionRecord?.closedLocked ?? false,
+      closedAt: closeOptions?.lockSheet
+        ? new Date().toISOString()
+        : existingCollectionRecord?.closedAt,
+      reopenedAt: existingCollectionRecord?.reopenedAt,
+      reopenReason: existingCollectionRecord?.reopenReason,
+      cashCounted:
+        closeOptions?.cashCounted !== undefined
+          ? closeOptions.cashCounted
+          : existingCollectionRecord?.cashCounted,
+      cashVariance:
+        closeOptions?.cashVariance !== undefined
+          ? closeOptions.cashVariance
+          : existingCollectionRecord?.cashVariance,
     };
 
     onSaveCollection(collectionRecord, newBorrowersMap);
   };
 
   const handleQuickSave = () => {
+    if (!guardSheetUnlocked()) return;
     applyEntriesToBorrowers(0);
     showToast(lang === "te" ? "రికార్డులు సేవ్ అయ్యాయి ✓" : "Saved & borrowers updated ✓", "success");
   };
 
   const handleFinishCashClose = () => {
-    applyEntriesToBorrowers(0);
+    if (!guardSheetUnlocked()) return;
+    const hasCount = countedCashInput.trim() !== "";
+    const countedNum = hasCount ? Math.max(0, Math.round(Number(countedCashInput) || 0)) : undefined;
+    const recon =
+      countedNum !== undefined
+        ? reconcileAgentCashCount({
+            expectedCash: sheetCashTotal,
+            countedCash: countedNum,
+          })
+        : undefined;
+    applyEntriesToBorrowers(0, {
+      lockSheet: true,
+      cashCounted: countedNum,
+      cashVariance: recon?.difference,
+    });
+    setCountedCashInput("");
     setCashCloseModal(false);
-    showToast(lang === "te" ? "వసూలు ముగిసింది ✓" : "Collection saved & closed ✓", "success");
+    showToast(
+      lang === "te" ? "వసూలు ముగిసి లాక్ చేయబడింది 🔒" : "Collection finalized & locked 🔒",
+      "success"
+    );
     setScreen("detail");
+  };
+
+  const handleConfirmReopen = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedVillage || !existingCollectionRecord) return;
+    const reason = reopenReason.trim();
+    if (reason.length < 3) {
+      showToast(
+        lang === "te"
+          ? "దయచేసి రీ-ఓపెన్ కారణం నమోదు చేయండి"
+          : "Please enter a brief reason to reopen",
+        "error"
+      );
+      return;
+    }
+    const reopened = buildReopenedCollectionRecord(existingCollectionRecord, reason);
+    onSaveCollection(reopened, data.borrowers);
+    setReopenReason("");
+    setReopenModal(false);
+    showToast(
+      lang === "te" ? "షీట్ రీ-ఓపెన్ చేయబడింది ✓" : "Sheet reopened for editing ✓",
+      "success"
+    );
   };
 
   const loanEntryMode: LoanEntryMode = profile.loanEntryMode || "principal_total";
@@ -862,6 +1033,8 @@ export const CollectTab: React.FC<CollectTabProps> = ({
       amtPaid,
       status,
       payMethod,
+      cashAmt: e?.cashAmt,
+      digitalAmt: e?.digitalAmt,
       note,
       extraAmt,
       remainingBal: sim ? sim.remainingBalance : calculateRemainingBalance(b),
@@ -1070,7 +1243,12 @@ export const CollectTab: React.FC<CollectTabProps> = ({
             onClick={() => setAddVillageModal(false)}
           >
             <div
-              className="rounded-3xl p-5 max-w-sm w-full bg-white dark:bg-[#131B2E] border border-slate-200 dark:border-slate-800 shadow-2xl space-y-4"
+              ref={addVillageDialogRef}
+              role="dialog"
+              aria-modal="true"
+              aria-label={lang === "te" ? "కొత్త గ్రామం చేర్చండి" : "Add Line Village"}
+              tabIndex={-1}
+              className="rounded-3xl p-5 max-w-sm w-full bg-white dark:bg-[#131B2E] border border-slate-200 dark:border-slate-800 shadow-2xl space-y-4 outline-none"
               onClick={(e) => e.stopPropagation()}
             >
               <div className="flex items-center justify-between">
@@ -1203,8 +1381,8 @@ export const CollectTab: React.FC<CollectTabProps> = ({
 
         {/* Hero Card */}
         <div className="rounded-3xl p-5 bg-white dark:bg-[#131B2E] border border-slate-200 dark:border-slate-800 shadow-sm">
-          <div className="flex items-center justify-between gap-2">
-            <div>
+          <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2">
+            <div className="min-w-0">
               <span className="text-[10px] uppercase font-bold text-slate-500 dark:text-slate-400 tracking-wider">
                 {lang === "te" ? `${villageDayLabel} గ్రామం` : `${selectedVillage.day} Village`}
               </span>
@@ -1213,9 +1391,9 @@ export const CollectTab: React.FC<CollectTabProps> = ({
               </h2>
             </div>
             {isDone && (
-              <span className="px-3 py-1 rounded-full bg-emerald-100 dark:bg-emerald-950/70 text-emerald-800 dark:text-emerald-300 text-xs font-bold flex items-center gap-1 shrink-0">
-                <CheckCircle2 className="w-3.5 h-3.5" />
-                <span>
+              <span className="self-start px-3 py-1 rounded-full bg-emerald-100 dark:bg-emerald-950/70 text-emerald-800 dark:text-emerald-300 text-xs font-bold inline-flex items-center gap-1 max-w-full">
+                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">
                   {access.isGraceModifyWindow
                     ? lang === "te"
                       ? `సేవ్ అయింది (${targetDateFormatted})`
@@ -1605,8 +1783,18 @@ export const CollectTab: React.FC<CollectTabProps> = ({
 
         {/* Delete Confirmation Modal */}
         {deleteConfirmBorrower && (
-          <div className="fixed inset-0 bg-slate-900/65 backdrop-blur-xs z-50 flex items-center justify-center p-4">
-            <div className="bg-white dark:bg-[#131B2E] border border-slate-200 dark:border-slate-800 rounded-3xl p-5 max-w-xs w-full text-center shadow-2xl">
+          <div
+            className="fixed inset-0 bg-slate-900/65 backdrop-blur-xs z-50 flex items-center justify-center p-4"
+            onClick={(e) => e.target === e.currentTarget && setDeleteConfirmBorrower(null)}
+          >
+            <div
+              ref={deleteBorrowerDialogRef}
+              role="dialog"
+              aria-modal="true"
+              aria-label={lang === "te" ? "ఖాతాదారుని తొలగించాలా?" : "Delete Borrower?"}
+              tabIndex={-1}
+              className="bg-white dark:bg-[#131B2E] border border-slate-200 dark:border-slate-800 rounded-3xl p-5 max-w-xs w-full text-center shadow-2xl outline-none"
+            >
               <div className="w-12 h-12 rounded-full bg-red-100 dark:bg-red-950/60 text-red-600 dark:text-red-400 flex items-center justify-center mx-auto mb-3">
                 <Trash2 className="w-6 h-6" />
               </div>
@@ -1650,8 +1838,18 @@ export const CollectTab: React.FC<CollectTabProps> = ({
 
         {/* Edit Borrower Modal */}
         {editBorrowerModal && (
-          <div className="fixed inset-0 bg-slate-900/65 backdrop-blur-xs z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
-            <div className="bg-white dark:bg-[#131B2E] border border-slate-200 dark:border-slate-800 w-full max-w-sm rounded-t-3xl sm:rounded-3xl p-5 shadow-2xl max-h-[92vh] overflow-y-auto space-y-3">
+          <div
+            className="fixed inset-0 bg-slate-900/65 backdrop-blur-xs z-50 flex items-end sm:items-center justify-center p-0 sm:p-4"
+            onClick={(e) => e.target === e.currentTarget && setEditBorrowerModal(null)}
+          >
+            <div
+              ref={editBorrowerDialogRef}
+              role="dialog"
+              aria-modal="true"
+              aria-label={lang === "te" ? "ఖాతాదారు వివరాలు సవరించు" : "Edit Borrower"}
+              tabIndex={-1}
+              className="bg-white dark:bg-[#131B2E] border border-slate-200 dark:border-slate-800 w-full max-w-sm rounded-t-3xl sm:rounded-3xl p-5 shadow-2xl max-h-[92vh] overflow-y-auto space-y-3 outline-none"
+            >
               <h3 className="text-base font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
                 <Edit2 className="w-4 h-4 text-blue-700 dark:text-blue-400" />
                 <span>{lang === "te" ? "ఖాతాదారు వివరాలు సవరించు" : "Edit Borrower"}</span>
@@ -1959,8 +2157,18 @@ export const CollectTab: React.FC<CollectTabProps> = ({
 
         {/* Add Borrower Modal */}
         {addBorrowerModal && (
-          <div className="fixed inset-0 bg-slate-900/65 backdrop-blur-xs z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
-            <div className="bg-white dark:bg-[#131B2E] border border-slate-200 dark:border-slate-800 w-full max-w-sm rounded-t-3xl sm:rounded-3xl p-5 shadow-2xl max-h-[92vh] overflow-y-auto space-y-3">
+          <div
+            className="fixed inset-0 bg-slate-900/65 backdrop-blur-xs z-50 flex items-end sm:items-center justify-center p-0 sm:p-4"
+            onClick={(e) => e.target === e.currentTarget && setAddBorrowerModal(false)}
+          >
+            <div
+              ref={addBorrowerDialogRef}
+              role="dialog"
+              aria-modal="true"
+              aria-label={t.addNewBorrower}
+              tabIndex={-1}
+              className="bg-white dark:bg-[#131B2E] border border-slate-200 dark:border-slate-800 w-full max-w-sm rounded-t-3xl sm:rounded-3xl p-5 shadow-2xl max-h-[92vh] overflow-y-auto space-y-3 outline-none"
+            >
               <h3 className="text-base font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
                 <Plus className="w-5 h-5 text-amber-600 dark:text-amber-400" />
                 <span>{t.addNewBorrower}</span>
@@ -2913,6 +3121,41 @@ export const CollectTab: React.FC<CollectTabProps> = ({
           </div>
         </div>
 
+        {/* Day-Closing Lock Banner & Reopen Control (Phase 6) */}
+        {isSheetLocked && (
+          <div className="rounded-2xl p-3.5 bg-amber-50 dark:bg-amber-950/35 border border-amber-300 dark:border-amber-800 flex items-center justify-between gap-2 text-xs">
+            <div className="flex items-start gap-2 min-w-0">
+              <Lock className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
+              <div className="min-w-0">
+                <p className="font-black text-amber-900 dark:text-amber-200">
+                  {lang === "te" ? "ఈ షీట్ ముగిసి లాక్ చేయబడింది" : "Sheet Closed & Locked"}
+                </p>
+                {existingCollectionRecord?.cashCounted !== undefined && (
+                  <p className="text-[11px] text-amber-800 dark:text-amber-300 tabular-nums">
+                    {lang === "te" ? "లెక్కించిన నగదు:" : "Cash counted:"}{" "}
+                    {formatCurrency(existingCollectionRecord.cashCounted)}
+                    {existingCollectionRecord.cashVariance !== undefined &&
+                      existingCollectionRecord.cashVariance !== 0 &&
+                      ` (${existingCollectionRecord.cashVariance > 0 ? "+" : "-"}${formatCurrency(
+                        Math.abs(existingCollectionRecord.cashVariance)
+                      )})`}
+                  </p>
+                )}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setReopenReason("");
+                setReopenModal(true);
+              }}
+              className="min-h-[38px] px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-[11px] shrink-0 cursor-pointer"
+            >
+              {lang === "te" ? "రీ-ఓపెన్" : "Reopen"}
+            </button>
+          </div>
+        )}
+
         {/* Sticky Status Bar */}
         <div className="sticky top-14 bg-white/95 dark:bg-[#131B2E]/95 backdrop-blur-md border border-slate-200 dark:border-slate-800 p-3.5 rounded-2xl z-30 shadow-md">
           <div className="flex items-center justify-between text-xs mb-1.5 font-bold tabular-nums">
@@ -3189,7 +3432,11 @@ export const CollectTab: React.FC<CollectTabProps> = ({
                     <span className="text-[11px] text-slate-500 dark:text-slate-400 font-medium flex items-center gap-1">
                       <span>
                         {lang === "te" ? "విధానం:" : "Mode:"}{" "}
-                        <strong className="capitalize text-slate-800 dark:text-slate-200">{entry?.payMethod || "cash"}</strong>
+                        <strong className="capitalize text-slate-800 dark:text-slate-200">
+                          {entry?.payMethod === "split"
+                            ? `${lang === "te" ? "నగదు" : "Cash"} ₹${entry.cashAmt || 0} + PhonePe ₹${entry.digitalAmt || 0}`
+                            : entry?.payMethod || "cash"}
+                        </strong>
                       </span>
                       {waRules.masterEnabled && sentReceipt && !isKeypad && !isReceiptDisabled && (
                         <span className="text-emerald-700 dark:text-emerald-400 font-bold ml-1 flex items-center gap-0.5">
@@ -3241,244 +3488,108 @@ export const CollectTab: React.FC<CollectTabProps> = ({
           <div className="flex gap-2">
             <button
               type="button"
+              disabled={isSheetLocked}
               onClick={handleQuickSave}
-              className="flex-1 min-h-[44px] py-3 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-emerald-700 dark:text-emerald-400 font-extrabold text-xs flex items-center justify-center gap-1.5 cursor-pointer shadow-xs hover:bg-slate-200 dark:hover:bg-slate-700"
+              className="flex-1 min-h-[44px] py-3 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-emerald-700 dark:text-emerald-400 font-extrabold text-xs flex items-center justify-center gap-1.5 cursor-pointer shadow-xs hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-50 disabled:cursor-not-allowed"
             >
               💾 {t.saveAndUpdate}
             </button>
             <button
               type="button"
-              onClick={() => setCashCloseModal(true)}
-              className="flex-1 min-h-[44px] py-3 rounded-xl bg-[#1E3A8A] text-white font-extrabold text-xs flex items-center justify-center gap-1.5 cursor-pointer shadow-md hover:bg-blue-900"
+              disabled={isSheetLocked}
+              onClick={() => {
+                if (!guardSheetUnlocked()) return;
+                setCountedCashInput(String(sheetCashTotal));
+                setCashCloseModal(true);
+              }}
+              className="flex-1 min-h-[44px] py-3 rounded-xl bg-[#1E3A8A] text-white font-extrabold text-xs flex items-center justify-center gap-1.5 cursor-pointer shadow-md hover:bg-blue-900 disabled:opacity-50 disabled:cursor-not-allowed"
             >
-              💰 {t.recordCash}
+              {isSheetLocked
+                ? lang === "te"
+                  ? "🔒 లాక్ చేయబడింది"
+                  : "🔒 Sheet Locked"
+                : `💰 ${t.recordCash}`}
             </button>
           </div>
         </div>
 
         {/* Payment Method Selector Modal */}
         {payModalBorrower && (
-          <div className="fixed inset-0 bg-slate-900/65 backdrop-blur-xs z-50 flex items-end justify-center p-0 sm:items-center sm:p-4">
-            <div className="bg-white dark:bg-[#131B2E] border border-slate-200 dark:border-slate-800 w-full max-w-md rounded-t-3xl sm:rounded-3xl p-5 shadow-2xl space-y-3">
-              <h3 className="text-base font-bold text-slate-900 dark:text-slate-100 mb-1">
-                💳 {lang === "te" ? "చెల్లింపు విధానం" : "Payment Method"}
-              </h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mb-2 tabular-nums">
-                {payModalBorrower.name} · {formatCurrency(payModalBorrower.weeklyDue)}
-              </p>
-              <div className="space-y-2">
-                <button
-                  type="button"
-                  onClick={() => confirmPaidMethod("cash")}
-                  className="w-full min-h-[48px] p-3.5 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200 font-bold text-sm flex items-center justify-between cursor-pointer hover:bg-emerald-100 dark:hover:bg-emerald-950/60"
-                >
-                  <span className="flex items-center gap-2">
-                    💵 {lang === "te" ? "చేతిలో నగదు (Cash)" : "Cash in Hand"}
-                  </span>
-                  <span className="text-xs text-emerald-700 dark:text-emerald-400 font-semibold">
-                    {lang === "te" ? "తక్షణమే" : "Instant"}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => confirmPaidMethod("phonepe")}
-                  className="w-full min-h-[48px] p-3.5 rounded-2xl bg-purple-50 dark:bg-purple-950/40 border border-purple-200 dark:border-purple-800 text-purple-900 dark:text-purple-200 font-bold text-sm flex items-center justify-between cursor-pointer hover:bg-purple-100 dark:hover:bg-purple-950/60"
-                >
-                  <span className="flex items-center gap-2">📱 PhonePe UPI</span>
-                  <span className="text-xs text-purple-700 dark:text-purple-400 font-semibold">
-                    {lang === "te" ? "డిజిటల్" : "Digital"}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => confirmPaidMethod("online")}
-                  className="w-full min-h-[48px] p-3.5 rounded-2xl bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 text-blue-900 dark:text-blue-200 font-bold text-sm flex items-center justify-between cursor-pointer hover:bg-blue-100 dark:hover:bg-blue-950/60"
-                >
-                  <span className="flex items-center gap-2">
-                    🌐 {lang === "te" ? "బ్యాంక్ / ఇతర UPI" : "Bank / Other UPI"}
-                  </span>
-                  <span className="text-xs text-blue-800 dark:text-blue-400 font-semibold">
-                    {lang === "te" ? "ట్రాన్స్‌ఫర్" : "Transfer"}
-                  </span>
-                </button>
-              </div>
-              <button
-                type="button"
-                onClick={() => setPayModalBorrower(null)}
-                className="w-full min-h-[44px] py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-300 mt-2 cursor-pointer"
-              >
-                {lang === "te" ? "రద్దు" : "Cancel"}
-              </button>
-            </div>
-          </div>
+          <CollectPayMethodModal
+            borrower={payModalBorrower}
+            lang={lang}
+            dialogRef={payMethodDialogRef}
+            splitModeOpen={splitModeOpen}
+            setSplitModeOpen={setSplitModeOpen}
+            splitCashInput={splitCashInput}
+            setSplitCashInput={setSplitCashInput}
+            splitDigitalInput={splitDigitalInput}
+            setSplitDigitalInput={setSplitDigitalInput}
+            onConfirm={confirmPaidMethod}
+            onClose={() => setPayModalBorrower(null)}
+          />
         )}
 
         {/* Short Payment Modal */}
         {shortModalBorrower && (
-          <div className="fixed inset-0 bg-slate-900/65 backdrop-blur-xs z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
-            <div className="bg-white dark:bg-[#131B2E] border border-slate-200 dark:border-slate-800 w-full max-w-sm rounded-t-3xl sm:rounded-3xl p-5 shadow-2xl space-y-3">
-              <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
-                ⚡ {lang === "te" ? "తక్కువ వాయిదా (Short)" : "Short Payment"}
-              </h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                {shortModalBorrower.name} · {lang === "te" ? "వాయిదా:" : "Due:"} {formatCurrency(shortModalBorrower.weeklyDue)}
-              </p>
-              <div>
-                <label className="text-xs font-bold text-slate-600 dark:text-slate-300 block mb-1">
-                  {lang === "te" ? "నేడు చెల్లించిన మొత్తం (₹) *" : "Amount Paid Today (₹) *"}
-                </label>
-                <input
-                  type="number"
-                  required
-                  placeholder={`${lang === "te" ? "గరిష్టం" : "Max"} ₹${shortModalBorrower.weeklyDue}`}
-                  value={shortAmt}
-                  onChange={(e) => setShortAmt(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm outline-none font-bold text-amber-700 dark:text-amber-400 tabular-nums focus:border-amber-500"
-                />
-              </div>
-              <div>
-                <label className="text-xs font-bold text-slate-600 dark:text-slate-300 block mb-1">
-                  {lang === "te" ? "గమనిక" : "Note"}
-                </label>
-                <input
-                  type="text"
-                  placeholder={lang === "te" ? "ఉదా. మిగతా బాకీ వచ్చే వారం" : "e.g. Balance next week"}
-                  value={shortNote}
-                  onChange={(e) => setShortNote(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 text-sm outline-none font-bold focus:border-blue-500"
-                />
-              </div>
-              <div className="flex gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setShortModalBorrower(null)}
-                  className="flex-1 min-h-[44px] py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-300 cursor-pointer"
-                >
-                  {lang === "te" ? "రద్దు" : "Cancel"}
-                </button>
-                <button
-                  type="button"
-                  onClick={saveShortPayment}
-                  className="flex-1 min-h-[44px] py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold shadow-md cursor-pointer"
-                >
-                  {lang === "te" ? "తక్కువ సేవ్ చేయి" : "Save Short"}
-                </button>
-              </div>
-            </div>
-          </div>
+          <CollectShortPaymentModal
+            borrower={shortModalBorrower}
+            lang={lang}
+            dialogRef={shortPayDialogRef}
+            shortAmt={shortAmt}
+            setShortAmt={setShortAmt}
+            shortNote={shortNote}
+            setShortNote={setShortNote}
+            onSave={saveShortPayment}
+            onClose={() => setShortModalBorrower(null)}
+          />
         )}
 
         {/* Extra Payment Modal */}
         {extraModalBorrower && (
-          <div className="fixed inset-0 bg-slate-900/65 backdrop-blur-xs z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
-            <div className="bg-white dark:bg-[#131B2E] border border-slate-200 dark:border-slate-800 w-full max-w-sm rounded-t-3xl sm:rounded-3xl p-5 shadow-2xl space-y-3">
-              <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
-                ➕ {lang === "te" ? "అదనపు చెల్లింపు" : "Extra Payment"}
-              </h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                {extraModalBorrower.name} · {lang === "te" ? "వాయిదా:" : "Weekly EMI:"} {formatCurrency(extraModalBorrower.weeklyDue)}
-              </p>
-              <div>
-                <label className="text-xs font-bold text-slate-600 dark:text-slate-300 block mb-1">
-                  {lang === "te" ? "అదనంగా చెల్లించిన మొత్తం (₹) *" : "Extra Amount Paid (₹) *"}
-                </label>
-                <input
-                  type="number"
-                  required
-                  placeholder={lang === "te" ? "ఉదా. 500" : "e.g. 500"}
-                  value={extraAmt}
-                  onChange={(e) => setExtraAmt(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm outline-none font-bold text-blue-700 dark:text-blue-400 tabular-nums focus:border-blue-500"
-                />
-              </div>
-              <div>
-                <label className="text-xs font-bold text-slate-600 dark:text-slate-300 block mb-1">
-                  {lang === "te" ? "గమనిక (ఐచ్ఛికం)" : "Note (optional)"}
-                </label>
-                <input
-                  type="text"
-                  placeholder={lang === "te" ? "ఉదా. ముందు వాయిదా కలిపి" : "e.g. paid advance EMI"}
-                  value={extraNote}
-                  onChange={(e) => setExtraNote(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 text-sm outline-none font-bold focus:border-blue-500"
-                />
-              </div>
-              <div className="flex gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setExtraModalBorrower(null)}
-                  className="flex-1 min-h-[44px] py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-300 cursor-pointer"
-                >
-                  {lang === "te" ? "రద్దు" : "Cancel"}
-                </button>
-                <button
-                  type="button"
-                  onClick={saveExtraPayment}
-                  className="flex-1 min-h-[44px] py-2.5 rounded-xl bg-[#1E3A8A] text-white text-xs font-bold shadow-md hover:bg-blue-900 cursor-pointer"
-                >
-                  {lang === "te" ? "అదనపు సేవ్ చేయి" : "Save Extra"}
-                </button>
-              </div>
-            </div>
-          </div>
+          <CollectExtraPaymentModal
+            borrower={extraModalBorrower}
+            lang={lang}
+            dialogRef={extraPayDialogRef}
+            extraAmt={extraAmt}
+            setExtraAmt={setExtraAmt}
+            extraNote={extraNote}
+            setExtraNote={setExtraNote}
+            onSave={saveExtraPayment}
+            onClose={() => setExtraModalBorrower(null)}
+          />
         )}
 
         {/* Record Cash & Close Modal */}
         {cashCloseModal && (
-          <div className="fixed inset-0 bg-slate-900/65 backdrop-blur-xs z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
-            <div className="bg-white dark:bg-[#131B2E] border border-slate-200 dark:border-slate-800 w-full max-w-sm rounded-t-3xl sm:rounded-3xl p-5 shadow-2xl space-y-3">
-              <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
-                💰 {lang === "te" ? "వసూలు సారాంశం & ముగింపు" : "Collection Summary & Close"}
-              </h3>
-              
-              <div className="bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 p-3.5 rounded-xl space-y-2 text-xs tabular-nums">
-                <div className="flex justify-between items-center">
-                  <span className="text-slate-600 dark:text-slate-400 font-semibold">{lang === "te" ? "నేటి వసూలు:" : "Collected Today:"}</span>
-                  <span className="font-black text-emerald-700 dark:text-emerald-400 text-sm">
-                    {formatCurrency(totalCollected)}
-                  </span>
-                </div>
-                <div className="flex justify-between items-center">
-                  <span className="text-slate-600 dark:text-slate-400 font-semibold">{lang === "te" ? "లక్ష్యం:" : "Expected Target:"}</span>
-                  <span className="font-bold text-slate-900 dark:text-slate-100">
-                    {formatCurrency(totalExpected)}
-                  </span>
-                </div>
-                {totalExpected > totalCollected && (
-                  <div className="flex justify-between items-center pt-1 border-t border-slate-200 dark:border-slate-800">
-                    <span className="text-red-600 dark:text-red-400 font-bold">{lang === "te" ? "తరుగు బ్యాలెన్స్:" : "Shortfall:"}</span>
-                    <span className="font-black text-red-600 dark:text-red-400">
-                      -{formatCurrency(totalExpected - totalCollected)}
-                    </span>
-                  </div>
-                )}
-              </div>
+          <CollectCashCloseModal
+            lang={lang}
+            dialogRef={cashCloseDialogRef}
+            totalCollected={totalCollected}
+            totalExpected={totalExpected}
+            sheetCashTotal={sheetCashTotal}
+            sheetDigitalTotal={sheetDigitalTotal}
+            countedCashInput={countedCashInput}
+            setCountedCashInput={setCountedCashInput}
+            paidCount={paidCount}
+            shortCount={shortCount}
+            skipCount={skipCount}
+            extraCount={extraCount}
+            onFinish={handleFinishCashClose}
+            onClose={() => setCashCloseModal(false)}
+          />
+        )}
 
-              <div className="flex items-center justify-between px-1 text-[11px] font-bold tabular-nums">
-                <span className="text-emerald-700 dark:text-emerald-400">✅ {paidCount} {lang === "te" ? "చెల్లింపు" : "Paid"}</span>
-                <span className="text-amber-700 dark:text-amber-400">⚡ {shortCount} {lang === "te" ? "తక్కువ" : "Short"}</span>
-                <span className="text-red-700 dark:text-red-400">❌ {skipCount} {lang === "te" ? "దాటవేత" : "Skip"}</span>
-                <span className="text-blue-700 dark:text-blue-400">➕ {extraCount} {lang === "te" ? "అదనపు" : "Extra"}</span>
-              </div>
-
-              <div className="flex gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setCashCloseModal(false)}
-                  className="flex-1 min-h-[44px] py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-300 cursor-pointer"
-                >
-                  {lang === "te" ? "వెనుకకు" : "Back"}
-                </button>
-                <button
-                  type="button"
-                  onClick={handleFinishCashClose}
-                  className="flex-1 min-h-[44px] py-2.5 rounded-xl bg-[#1E3A8A] text-white text-xs font-bold shadow-md hover:bg-blue-900 cursor-pointer"
-                >
-                  {lang === "te" ? "సేవ్ & ముగించు ✓" : "Save & Finalize ✓"}
-                </button>
-              </div>
-            </div>
-          </div>
+        {/* Reopen Closed Sheet Modal */}
+        {reopenModal && (
+          <CollectReopenModal
+            lang={lang}
+            dialogRef={reopenDialogRef}
+            reopenReason={reopenReason}
+            setReopenReason={setReopenReason}
+            onSubmit={handleConfirmReopen}
+            onClose={() => setReopenModal(false)}
+          />
         )}
 
         {/* Instant WhatsApp Receipt Modal */}
@@ -3490,6 +3601,8 @@ export const CollectTab: React.FC<CollectTabProps> = ({
             amtPaid={receiptModalData.amtPaid}
             status={receiptModalData.status}
             payMethod={receiptModalData.payMethod}
+            cashAmt={receiptModalData.cashAmt}
+            digitalAmt={receiptModalData.digitalAmt}
             note={receiptModalData.note}
             extraAmt={receiptModalData.extraAmt}
             remainingBal={receiptModalData.remainingBal}

@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, lazy, Suspense } from "react";
 import { Sparkles, ArrowRight } from "lucide-react";
 import { PinScreen } from "./components/PinScreen";
 import { HeaderNav } from "./components/HeaderNav";
@@ -6,12 +6,27 @@ import { BottomTabBar, TabType } from "./components/BottomTabBar";
 import { HomeTab } from "./components/HomeTab";
 import { CollectTab } from "./components/CollectTab";
 import { BorrowersTab } from "./components/BorrowersTab";
-import { ReportsTab } from "./components/ReportsTab";
-import { CalendarTab } from "./components/CalendarTab";
-import { CalculatorTab } from "./components/CalculatorTab";
-import { CashbookTab } from "./components/CashbookTab";
-import { ExpensesTab } from "./components/ExpensesTab";
-import { SettingsTab, SettingsSection } from "./components/SettingsTab";
+import type { SettingsSection } from "./components/SettingsTab";
+import { usePageBack } from "./hooks/usePageBack";
+
+const ReportsTab = lazy(() =>
+  import("./components/ReportsTab").then((m) => ({ default: m.ReportsTab }))
+);
+const CalendarTab = lazy(() =>
+  import("./components/CalendarTab").then((m) => ({ default: m.CalendarTab }))
+);
+const CalculatorTab = lazy(() =>
+  import("./components/CalculatorTab").then((m) => ({ default: m.CalculatorTab }))
+);
+const CashbookTab = lazy(() =>
+  import("./components/CashbookTab").then((m) => ({ default: m.CashbookTab }))
+);
+const ExpensesTab = lazy(() =>
+  import("./components/ExpensesTab").then((m) => ({ default: m.ExpensesTab }))
+);
+const SettingsTab = lazy(() =>
+  import("./components/SettingsTab").then((m) => ({ default: m.SettingsTab }))
+);
 
 import {
   Borrower,
@@ -48,11 +63,14 @@ import {
   DEMO_PREVIEW_DURATION_SECONDS,
   DEMO_STARTED_AT_KEY,
   DEMO_USED_KEY,
-  createDemoPreviewSeed,
   formatDemoCountdown,
   getRemainingDemoSeconds,
   shouldOfferDemoPreview,
 } from "./utils/demoPreviewUtils";
+import {
+  InMemorySampleRepository,
+  createInMemorySampleRepository,
+} from "./utils/sampleRepository";
 import {
   GoogleVaultUser,
   checkAndAutoBackup,
@@ -66,6 +84,13 @@ import {
 import { OfflineIndicator } from "./components/OfflineIndicator";
 import { SubscriptionPaywall } from "./components/SubscriptionPaywall";
 import { LaunchSkeleton } from "./components/LaunchSkeleton";
+import { PROMO_SEEN_KEY, shouldShowPublicPromo } from "./utils/promoUtils";
+import { isNativeAndroidApk } from "./utils/platformUtils";
+import { getBrowserLedgerRepository } from "./utils/ledgerRepository";
+
+const PublicPromoPage = lazy(() =>
+  import("./components/PublicPromoPage").then((m) => ({ default: m.PublicPromoPage }))
+);
 
 interface ToastState {
   msg: string;
@@ -127,6 +152,20 @@ export default function App() {
   const [demoSecondsLeft, setDemoSecondsLeft] = useState(
     DEMO_PREVIEW_DURATION_SECONDS
   );
+  const [promoDismissed, setPromoDismissed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(PROMO_SEEN_KEY) === "true";
+    } catch {
+      return false;
+    }
+  });
+  const [forcePromo, setForcePromo] = useState<boolean>(() => {
+    try {
+      return new URLSearchParams(window.location.search).get("promo") === "1";
+    } catch {
+      return false;
+    }
+  });
   const [paywallCloudError, setPaywallCloudError] = useState<{
     message: string;
     unauthorizedDomain?: string;
@@ -151,9 +190,8 @@ export default function App() {
     }
   });
 
-  // Launch skeleton stencil state (2.8s right after unlock for cloud sync & SaaS polish)
-  const [launchingSkeleton, setLaunchingSkeleton] = useState(false);
-  const launchSkeletonTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Isolated in-memory repository for 2-Min Free Demo (never writes to live localStorage)
+  const sampleRepoRef = useRef<InMemorySampleRepository | null>(null);
 
   // Toast notification
   const [toast, setToast] = useState<ToastState | null>(null);
@@ -161,14 +199,22 @@ export default function App() {
 
   const handleUnlockApp = () => {
     setUnlocked(true);
-    setLaunchingSkeleton(true);
-    if (launchSkeletonTimerRef.current) {
-      clearTimeout(launchSkeletonTimerRef.current);
-    }
-    launchSkeletonTimerRef.current = setTimeout(() => {
-      setLaunchingSkeleton(false);
-    }, 2800);
   };
+
+  const settingsSubBackRef = useRef<(() => boolean) | null>(null);
+
+  const handleUniversalBack = () => {
+    if (tab === "settings" && settingsSubBackRef.current?.()) {
+      return;
+    }
+    setTab("home");
+  };
+
+  usePageBack({
+    canGoBack: tab !== "home",
+    onBack: handleUniversalBack,
+    enabled: unlocked,
+  });
 
   useEffect(() => {
     window.scrollTo(0, 0);
@@ -176,9 +222,6 @@ export default function App() {
 
   useEffect(() => {
     return () => {
-      if (launchSkeletonTimerRef.current) {
-        clearTimeout(launchSkeletonTimerRef.current);
-      }
       if (toastTimerRef.current) {
         clearTimeout(toastTimerRef.current);
       }
@@ -253,7 +296,8 @@ export default function App() {
   }, []);
 
   const clearDemoProgress = (markUsed = true) => {
-    clearAllAppData({ includeProfileAndPin: false });
+    // Discard isolated in-memory sample repo WITHOUT ever wiping real localStorage keys
+    sampleRepoRef.current = null;
     try {
       localStorage.removeItem(DEMO_ACTIVE_KEY);
       localStorage.removeItem(DEMO_STARTED_AT_KEY);
@@ -261,12 +305,13 @@ export default function App() {
         localStorage.setItem(DEMO_USED_KEY, "true");
       }
     } catch {}
-    setData({ villages: [], borrowers: {} });
-    setCollections({});
-    setExpenses([]);
-    setNewLoansLog([]);
-    setPersonalLog([]);
-    setOpeningBalances({});
+    // Restore live data from real storage cleanly
+    setData(DB.get(STORAGE_KEYS.DATA, { villages: [], borrowers: {} }));
+    setCollections(DB.get(STORAGE_KEYS.COLS, {}));
+    setExpenses(DB.get(STORAGE_KEYS.EXP, []));
+    setNewLoansLog(DB.get(STORAGE_KEYS.NEW_LOANS, []));
+    setPersonalLog(DB.get(STORAGE_KEYS.PERSONAL, []));
+    setOpeningBalances(DB.get(STORAGE_KEYS.CASH_OPENING, {}));
     setHasBackup(Boolean(googleUser));
     setDemoActive(false);
     setTab("home");
@@ -532,6 +577,17 @@ export default function App() {
     if (isActiveFlag) {
       const remaining = getRemainingDemoSeconds(startedAtMs, Date.now());
       if (remaining > 0) {
+        if (!sampleRepoRef.current) {
+          const repo = createInMemorySampleRepository(getTodayStr(), startedAtMs);
+          sampleRepoRef.current = repo;
+          const snap = repo.getSnapshot();
+          setData({ villages: snap.villages, borrowers: snap.borrowers });
+          setCollections(snap.collections);
+          setExpenses(snap.expenses);
+          setNewLoansLog(snap.newLoansLog);
+          setPersonalLog(snap.personalLog);
+          setOpeningBalances(snap.openingBalances);
+        }
         setDemoActive(true);
         setDemoSecondsLeft(remaining);
       } else {
@@ -560,28 +616,20 @@ export default function App() {
         demoUsed,
       })
     ) {
-      const seed = createDemoPreviewSeed(getTodayStr());
-      const demoData = {
-        villages: seed.villages,
-        borrowers: seed.borrowers,
-      };
-      setData(demoData);
-      setCollections(seed.collections);
-      setExpenses(seed.expenses);
-      setNewLoansLog(seed.newLoansLog);
-      setPersonalLog([]);
-      setOpeningBalances(seed.cashOpening);
-
-      DB.set(STORAGE_KEYS.DATA, demoData);
-      DB.set(STORAGE_KEYS.COLS, seed.collections);
-      DB.set(STORAGE_KEYS.EXP, seed.expenses);
-      DB.set(STORAGE_KEYS.NEW_LOANS, seed.newLoansLog);
-      DB.set(STORAGE_KEYS.PERSONAL, []);
-      DB.set(STORAGE_KEYS.CASH_OPENING, seed.cashOpening);
+      const startedAt = Date.now();
+      const repo = createInMemorySampleRepository(getTodayStr(), startedAt);
+      sampleRepoRef.current = repo;
+      const snap = repo.getSnapshot();
+      setData({ villages: snap.villages, borrowers: snap.borrowers });
+      setCollections(snap.collections);
+      setExpenses(snap.expenses);
+      setNewLoansLog(snap.newLoansLog);
+      setPersonalLog(snap.personalLog);
+      setOpeningBalances(snap.openingBalances);
 
       try {
         localStorage.setItem(DEMO_ACTIVE_KEY, "true");
-        localStorage.setItem(DEMO_STARTED_AT_KEY, String(Date.now()));
+        localStorage.setItem(DEMO_STARTED_AT_KEY, String(startedAt));
       } catch {}
 
       setDemoActive(true);
@@ -636,13 +684,42 @@ export default function App() {
     }
   }, [unlocked, demoActive, profile.subscriptionStatus, googleUser?.uid]);
 
-  // Update Handlers that persist to storage
+  const getRepoNs = () => ({
+    businessId: "default_biz",
+    userId: googleUser?.uid || "local_owner",
+    deviceId,
+  });
+
+  const mirrorToIndexedDb = (
+    writes: Record<string, unknown>,
+    action: string,
+    reason?: string
+  ) => {
+    if (demoActive) return;
+    void getBrowserLedgerRepository()
+      .commitLedgerMutation({
+        ns: getRepoNs(),
+        writes,
+        action,
+        reason,
+      })
+      .catch((err) => {
+        console.warn("IndexedDB mirror commit warning:", err);
+      });
+  };
+
+  // Update Handlers: route demo mutations strictly to in-memory repository (zero live writes during sample mode)
   const handleUpdateData = (newData: {
     villages: Village[];
     borrowers: Record<string, Borrower[]>;
   }) => {
     setData(newData);
+    if (demoActive && sampleRepoRef.current) {
+      sampleRepoRef.current.setData(newData);
+      return;
+    }
     DB.set(STORAGE_KEYS.DATA, newData);
+    mirrorToIndexedDb({ [STORAGE_KEYS.DATA]: newData }, "update_data", "Villages/Borrowers updated");
   };
 
   const handleSaveCollection = (
@@ -652,25 +729,36 @@ export default function App() {
     const colKey = `${col.villageId}_${col.date}`;
     const newCols = { ...collections, [colKey]: col };
     setCollections(newCols);
-    DB.set(STORAGE_KEYS.COLS, newCols);
 
     const newData = { ...data, borrowers: updatedBorrowers };
     setData(newData);
+
+    if (demoActive && sampleRepoRef.current) {
+      sampleRepoRef.current.saveCollection(col, updatedBorrowers);
+      return;
+    }
+
+    DB.set(STORAGE_KEYS.COLS, newCols);
     DB.set(STORAGE_KEYS.DATA, newData);
+    mirrorToIndexedDb(
+      { [STORAGE_KEYS.COLS]: newCols, [STORAGE_KEYS.DATA]: newData },
+      "save_collection",
+      `Collection saved for ${col.villageName} (${col.date})`
+    );
 
     // Auto-backup to Firebase Cloud in background (never during demo preview)
-    if (!demoActive) {
-      checkAndAutoBackup(true);
-    }
+    checkAndAutoBackup(true);
   };
 
   const handleUpdatePin = (newPin: string) => {
     setPin(newPin);
+    if (demoActive) return;
     DB.set(STORAGE_KEYS.PIN, newPin);
   };
 
   const handleUpdateProfile = (newProfile: BusinessProfile) => {
     setProfile(newProfile);
+    if (demoActive) return;
     DB.set(STORAGE_KEYS.PROFILE, newProfile);
   };
 
@@ -696,39 +784,66 @@ export default function App() {
     };
     const updated = [item, ...personalLog];
     setPersonalLog(updated);
+    if (demoActive && sampleRepoRef.current) {
+      sampleRepoRef.current.addPersonalUse(item);
+      showToast(lang === "te" ? "నమూనా డెమోలో నమోదైంది" : "Recorded in sample demo", "info");
+      return;
+    }
     DB.set(STORAGE_KEYS.PERSONAL, updated);
+    mirrorToIndexedDb({ [STORAGE_KEYS.PERSONAL]: updated }, "record_personal_use", note || "Personal use");
     showToast(lang === "te" ? "సొంత ఖర్చు నమోదైంది ✓" : "Personal use recorded ✓", "success");
   };
 
   const handleAddNewLoanLog = (item: NewLoanLogItem) => {
     const updated = [item, ...newLoansLog];
     setNewLoansLog(updated);
+    if (demoActive && sampleRepoRef.current) {
+      sampleRepoRef.current.addNewLoanLog(item);
+      return;
+    }
     DB.set(STORAGE_KEYS.NEW_LOANS, updated);
+    mirrorToIndexedDb({ [STORAGE_KEYS.NEW_LOANS]: updated }, "add_new_loan_log", item.borrowerName);
 
     // Auto-backup to Firebase Cloud in background (never during demo preview)
-    if (!demoActive) {
-      checkAndAutoBackup(true);
-    }
+    checkAndAutoBackup(true);
   };
 
   const handleAddExpense = (expense: ExpenseItem) => {
     const updated = [expense, ...expenses];
     setExpenses(updated);
+    if (demoActive && sampleRepoRef.current) {
+      sampleRepoRef.current.addExpense(expense);
+      showToast(lang === "te" ? "నమూనా డెమోలో ఖర్చు నమోదైంది" : "Expense recorded in sample demo", "info");
+      return;
+    }
     DB.set(STORAGE_KEYS.EXP, updated);
+    mirrorToIndexedDb({ [STORAGE_KEYS.EXP]: updated }, "add_expense", expense.desc);
     showToast(lang === "te" ? "లైన్ ఖర్చు నమోదైంది ✓" : "Line expense saved ✓", "success");
   };
 
   const handleDeleteExpense = (id: number) => {
     const updated = expenses.filter((e) => e.id !== id);
     setExpenses(updated);
+    if (demoActive && sampleRepoRef.current) {
+      sampleRepoRef.current.deleteExpense(id);
+      showToast(lang === "te" ? "ఖర్చు తొలగించబడింది" : "Expense deleted", "info");
+      return;
+    }
     DB.set(STORAGE_KEYS.EXP, updated);
+    mirrorToIndexedDb({ [STORAGE_KEYS.EXP]: updated }, "delete_expense", `Expense #${id}`);
     showToast(lang === "te" ? "ఖర్చు తొలగించబడింది" : "Expense deleted", "info");
   };
 
   const handleUpdateOpeningBalance = (dateStr: string, amount: number) => {
     const next = { ...openingBalances, [dateStr]: amount };
     setOpeningBalances(next);
+    if (demoActive && sampleRepoRef.current) {
+      sampleRepoRef.current.setOpeningBalance(dateStr, amount);
+      showToast(lang === "te" ? "నమూనా డెమోలో సేవ్ అయింది" : "Updated in sample demo", "info");
+      return;
+    }
     DB.set(STORAGE_KEYS.CASH_OPENING, next);
+    mirrorToIndexedDb({ [STORAGE_KEYS.CASH_OPENING]: next }, "update_opening_balance", dateStr);
     showToast(
       lang === "te" ? "ప్రారంభ నగదు సేవ్ అయింది ✓" : "Opening bag cash updated ✓",
       "success"
@@ -820,6 +935,77 @@ export default function App() {
     }
   }, [theme]);
 
+  const subscriptionAccess = evaluateSubscriptionAccess({
+    profile,
+    userEmail: googleUser?.email,
+    emailVerified: googleUser?.emailVerified,
+  });
+
+  const hasExistingRealData =
+    !isUntouchedDemoData(data, collections, expenses, newLoansLog, personalLog) &&
+    (Object.values(data.borrowers || {}).flat().length > 0 ||
+      Object.keys(collections || {}).length > 0 ||
+      expenses.length > 0 ||
+      newLoansLog.length > 0 ||
+      personalLog.length > 0);
+
+  let demoUsedFlag = false;
+  try {
+    demoUsedFlag = localStorage.getItem(DEMO_USED_KEY) === "true";
+  } catch {
+    demoUsedFlag = false;
+  }
+
+  const showPublicPromo =
+    forcePromo ||
+    (!unlocked &&
+      shouldShowPublicPromo({
+        access: subscriptionAccess,
+        hasExistingRealData,
+        demoActive,
+        demoUsed: demoUsedFlag,
+        promoDismissed,
+        isNativeApk: isNativeAndroidApk(),
+        search: typeof window !== "undefined" ? window.location.search : "",
+      }));
+
+  const dismissPromo = () => {
+    setPromoDismissed(true);
+    setForcePromo(false);
+    try {
+      localStorage.setItem(PROMO_SEEN_KEY, "true");
+    } catch {}
+  };
+
+  // 0. Public Promo Landing Page (only for fresh unsubscribed web visitors or ?promo=1)
+  if (showPublicPromo) {
+    return (
+      <Suspense
+        fallback={
+          <LaunchSkeleton
+            businessName={profile.businessName}
+            emblem={profile.emblem || "linebook"}
+            brandColor={profile.brandColor || "#D97706"}
+            lang={lang}
+            theme={theme}
+          />
+        }
+      >
+        <PublicPromoPage
+          lang={lang}
+          onToggleLang={handleToggleLang}
+          onStartDemo={() => {
+            dismissPromo();
+            handleUnlockApp();
+          }}
+          onOpenPinLogin={() => {
+            dismissPromo();
+          }}
+        />
+      </Suspense>
+    );
+  }
+
   // 1. PIN Lock Screen
   if (!unlocked) {
     return (
@@ -832,30 +1018,16 @@ export default function App() {
         brandColor={profile.brandColor || "#D97706"}
         lang={lang}
         onToggleLang={handleToggleLang}
-      />
-    );
-  }
-
-  // 1b. Brief SaaS Launch Skeleton Stencil (2.8s) right after unlock
-  if (launchingSkeleton) {
-    return (
-      <LaunchSkeleton
-        businessName={profile.businessName}
-        emblem={profile.emblem || "linebook"}
-        brandColor={profile.brandColor || "#D97706"}
-        lang={lang}
-        theme={theme}
+        onOpenPromo={
+          !subscriptionAccess.allowed && !hasExistingRealData
+            ? () => setForcePromo(true)
+            : undefined
+        }
       />
     );
   }
 
   // 2. Hard SaaS Subscription Gate — NO operational function works after the one-time 2-Min Demo ends until subscribed
-  const subscriptionAccess = evaluateSubscriptionAccess({
-    profile,
-    userEmail: googleUser?.email,
-    emailVerified: googleUser?.emailVerified,
-  });
-
   if (!subscriptionAccess.allowed && !demoActive) {
     return (
       <>
@@ -908,6 +1080,14 @@ export default function App() {
         theme === "dark" ? "dark bg-[#0B0F19] text-slate-100" : "bg-[#EDF1F7] text-slate-900"
       }`}
     >
+      {/* Keyboard Skip Link (Phase 5) */}
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-[120] focus:px-4 focus:py-2 focus:rounded-xl focus:bg-[#1E3A8A] focus:text-white focus:font-bold focus:text-xs focus:shadow-lg focus:outline-none focus:ring-2 focus:ring-amber-400 print:hidden"
+      >
+        {lang === "te" ? "ప్రధాన కంటెంట్‌కు వెళ్ళండి" : "Skip to main content"}
+      </a>
+
       {/* Toast Alert */}
       {toast && (
         <div className="fixed bottom-20 left-3 right-3 z-50 flex justify-center pointer-events-none animate-in fade-in slide-in-from-bottom-4 duration-200 print:hidden">
@@ -969,7 +1149,7 @@ export default function App() {
             ? "సెట్టింగ్స్"
             : "Settings"
         }
-        onBack={tab !== "home" ? () => setTab("home") : undefined}
+        onBack={tab !== "home" ? handleUniversalBack : undefined}
         showFullBranding={tab === "home"}
         businessName={profile.businessName}
         tagline={profile.tagline}
@@ -1028,9 +1208,24 @@ export default function App() {
         </div>
       )}
 
-      {/* Tab Screen Router with smooth page-to-page transition */}
-      <main className="flex-1 w-full max-w-lg md:max-w-3xl lg:max-w-5xl mx-auto">
+      {/* Tab Screen Router with smooth page-to-page transition & lazy chunk loading */}
+      <main
+        id="main-content"
+        tabIndex={-1}
+        className="flex-1 w-full max-w-lg md:max-w-3xl lg:max-w-5xl mx-auto outline-none"
+      >
         <div key={tab} className="page-enter">
+        <Suspense
+          fallback={
+            <LaunchSkeleton
+              businessName={profile.businessName}
+              emblem={profile.emblem || "linebook"}
+              brandColor={profile.brandColor || "#D97706"}
+              lang={lang}
+              theme={theme}
+            />
+          }
+        >
         {tab === "home" && (
           <HomeTab
             data={data}
@@ -1139,6 +1334,9 @@ export default function App() {
             onUpdateProfile={handleUpdateProfile}
             deviceId={deviceId}
             requestedSection={settingsSectionReq}
+            onRegisterSubBack={(fn) => {
+              settingsSubBackRef.current = fn;
+            }}
             onBackupRecorded={() => setHasBackup(true)}
             lang={lang}
             theme={theme}
@@ -1151,6 +1349,7 @@ export default function App() {
             showToast={showToast}
           />
         )}
+        </Suspense>
         </div>
       </main>
 
